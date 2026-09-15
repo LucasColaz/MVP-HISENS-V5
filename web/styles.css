@@ -715,6 +715,40 @@ body {
   overflow: hidden; /* Evitamos scrollbars dobles si el gráfico se ajusta bien */
 }
 
+/* Crear usuario: solo el formulario se desplaza, sin heredar el alto del gráfico. */
+#user-modal[data-mode="create"] {
+  height: auto;
+  max-height: 90vh;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#user-modal[data-mode="create"] > .modal-body {
+  display: block;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+  padding-right: 25px;
+}
+
+#user-modal[data-mode="create"] > .modal-header,
+#user-modal[data-mode="create"] > .modal-footer {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 600px) {
+  #user-modal[data-mode="create"] {
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
+  }
+}
+
 /* =========================================
    MODO PANTALLA COMPLETA (KIOSCO)
    ========================================= */

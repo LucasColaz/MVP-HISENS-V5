@@ -95,6 +95,7 @@ document.addEventListener("DOMContentLoaded", () => {
     modalError.classList.add("hidden"); 
 
     tabLinks[0].click();
+    modal.querySelector(".modal-body").scrollTop = 0;
   }
 
   function hideModal() {
