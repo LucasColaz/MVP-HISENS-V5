@@ -524,50 +524,105 @@ scheduler = AsyncIOScheduler(timezone="UTC")
 def read_root(): return RedirectResponse(url="/web/login.html")
 
 def seed_database(db: Session):
-    if db.query(Nodo).count() == 0:
-        logger.info("Sembrando datos de demostración")
-        nodo_lab = Nodo(id="DEMO-ESP32-LAB-01", estado="DISABLED", area="Laboratorio", direccion="Roma 123", piso="PB", bateria=95)
-        nodo_qrf = Nodo(id="DEMO-ESP32-QRF-01", estado="DISABLED", area="Quirófanos", direccion="Roma 123", piso="Piso 2", bateria=15)
-        db.add_all([nodo_lab, nodo_qrf])
-        db.flush() 
-        sensores = [
-            Sensor(id="DEMO-ROM-DS18B20-001", id_nodo="DEMO-ESP32-LAB-01", nombre_tarjeta="Heladera 1", tipo="Temperatura", unidad="°C", limite_alto=6, limite_bajo=-0.5),
-            Sensor(id="DEMO-ROM-DS18B20-002", id_nodo="DEMO-ESP32-LAB-01", nombre_tarjeta="Heladera 2", tipo="Temperatura", unidad="°C", limite_alto=8, limite_bajo=2),
-            Sensor(id="LAB-P1", id_nodo="DEMO-ESP32-LAB-01", nombre_tarjeta="Puerta Lab", tipo="Contacto", unidad="", limite_alto=0.5, limite_bajo=None), # 0=Cerrada, 1=Abierta
-            # [MVP] Agregamos un sensor de Voltaje como ejemplo
-            Sensor(id="UPS-V1", id_nodo="DEMO-ESP32-LAB-01", nombre_tarjeta="Voltaje UPS", tipo="Voltaje", unidad="V", limite_alto=240, limite_bajo=210)
-        ]
-        db.add_all(sensores)
-        db.flush()
-    if db.query(Usuario).count() == 0:
-        admin_user = Usuario(username="admin", nombre_completo="Admin", email="admin@hospital.com", hashed_password=get_password_hash("Admin1234"), rol="Admin", activo=True, force_password_change=False)
+    """
+    Inicializa únicamente los datos mínimos necesarios del sistema.
+
+    No crea nodos ni sensores de demostración.
+    Los nodos reales deben registrarse mediante el flujo normal
+    de alta/autorización de dispositivos.
+    """
+
+    # ---------------------------------------------------------
+    # 1. Administrador inicial
+    # ---------------------------------------------------------
+    admin_exists = (
+        db.query(Usuario)
+        .filter(Usuario.username == "admin")
+        .first()
+    )
+
+    if not admin_exists:
+        initial_admin_password = os.getenv("INITIAL_ADMIN_PASSWORD")
+
+        if not initial_admin_password:
+            raise RuntimeError(
+                "INITIAL_ADMIN_PASSWORD debe estar configurada "
+                "para crear el administrador inicial."
+            )
+
+        admin_user = Usuario(
+            username="admin",
+            nombre_completo="Administrador",
+            email="admin@hospital.com",
+            hashed_password=get_password_hash(initial_admin_password),
+            rol="Admin",
+            activo=True,
+            force_password_change=False,
+        )
+
         db.add(admin_user)
         db.flush()
-    if db.query(Configuracion).count() == 0:
-        default_config = [
-            Configuracion(id="timeout_desconexion", valor="300"), 
-            Configuracion(id="silencio_alarmas", valor="60"),
-            Configuracion(id="retencion_conexiones", valor="90"),
-            Configuracion(id="retencion_auditoria", valor="365"),
-            Configuracion(id="retencion_accesos", valor="180")
-        ]
-        db.add_all(default_config)
 
-        db.flush()
-# [NUEVO] Crear usuario Sistema para logs automáticos
-    if db.query(Usuario).filter(Usuario.username == "Sistema").count() == 0:
+        logger.info("Usuario administrador inicial creado.")
+
+    # ---------------------------------------------------------
+    # 2. Usuario interno del sistema
+    # ---------------------------------------------------------
+    system_user = (
+        db.query(Usuario)
+        .filter(Usuario.username == "Sistema")
+        .first()
+    )
+
+    if not system_user:
         system_user = Usuario(
             username="Sistema",
             nombre_completo="Sistema Automático",
             email="sistema@hisens.local",
-            hashed_password="!", # Contraseña inútil, nadie puede loguearse
-            rol="System", # Rol especial
+
+            # No representa una contraseña válida.
+            # Este usuario nunca debe autenticarse.
+            hashed_password="!",
+
+            rol="System",
             activo=True,
-            force_password_change=False
+            force_password_change=False,
         )
+
         db.add(system_user)
         db.flush()
+
+        logger.info("Usuario interno Sistema creado.")
+
+    # ---------------------------------------------------------
+    # 3. Configuración inicial
+    # ---------------------------------------------------------
+    default_config = {
+        "timeout_desconexion": "300",
+        "silencio_alarmas": "60",
+        "retencion_conexiones": "90",
+        "retencion_auditoria": "365",
+        "retencion_accesos": "180",
+    }
+
+    for config_id, default_value in default_config.items():
+        exists = (
+            db.query(Configuracion)
+            .filter(Configuracion.id == config_id)
+            .first()
+        )
+
+        if not exists:
+            db.add(
+                Configuracion(
+                    id=config_id,
+                    valor=default_value,
+                )
+            )
+
     db.commit()
+
+    logger.info("Inicialización de base de datos completada.")
 
 @app.on_event("startup")
 async def on_startup():
