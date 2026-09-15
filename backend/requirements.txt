@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg2-binary
+pydantic[email]
+PyJWT[crypto]
+pwdlib[argon2,bcrypt]
+python-multipart
+fastapi-mail
+APScheduler
+alembic

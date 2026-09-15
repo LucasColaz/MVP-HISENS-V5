@@ -1,0 +1,16 @@
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+.vscode/
+.idea/
+
+.pio/
+esp32/.pio/
+
+*.db
+.DS_Store

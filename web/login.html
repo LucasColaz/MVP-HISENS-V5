@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HI-SENS | Iniciar Sesión</title>
+  <link rel="stylesheet" href="login.css">
+  <style>
+    .error-message {
+      color: #dc3545;
+      background: #fdebee;
+      border: 1px solid #dc3545;
+      padding: 10px;
+      border-radius: 6px;
+      margin-top: 15px;
+      text-align: center;
+    }
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="login-container">
+    <div class="login-header">
+      HI-SENS
+    </div>
+    <div class="login-box">
+      <h2>Iniciar Sesión</h2>
+      <form id="login-form">
+        <div class="input-group">
+          <label for="usuario">Usuario</label>
+          <input type="text" id="usuario" name="usuario" autocomplete="username" required>
+        </div>
+        <div class="input-group">
+          <label for="password">Contraseña</label>
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+        </div>
+        <button id="login-button" type="submit" class="login-button">Ingresar</button>
+        
+        <div id="error-message" role="alert" aria-live="polite" class="error-message hidden"></div>
+        <div style="text-align: right; margin-bottom: 15px;">
+          <a href="forgot-password.html" style="font-size: 0.9rem; text-decoration: none; color: #007bff;">¿Olvidaste tu contraseña?</a>
+        </div>        
+      </form>
+    </div>
+  </div>
+
+
+  <script src="login.js"></script>
+
+</body>
+</html>
