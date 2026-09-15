@@ -554,7 +554,7 @@ def seed_database(db: Session):
             username="admin",
             nombre_completo="Administrador",
             email="admin@hospital.com",
-            hashed_password=get_password_hash(initial_admin_password),
+            hashed_password=get_password_hash(INITAL_ADMIN_PASSWORD),
             rol="Admin",
             activo=True,
             force_password_change=False,
