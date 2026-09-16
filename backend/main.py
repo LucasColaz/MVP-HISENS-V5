@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Depends, status, Request, Header, Ba
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, Boolean, ForeignKey, text, DateTime, func, PrimaryKeyConstraint, UniqueConstraint, CheckConstraint, inspect
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Session, joinedload
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from typing import List, Optional, Annotated, Literal
 import datetime
 from datetime import timedelta
@@ -71,7 +71,7 @@ class Nodo(Base):
 
 class Sensor(Base):
     __tablename__ = "sensores"
-    # ROM/UID físico del sensor (DS18B20 para temperatura).
+    # ROM DS18B20 histórica o device_id:sensor_id para canales locales.
     id = Column(String, primary_key=True, index=True) 
     id_nodo = Column(String, ForeignKey("nodos.id"))
     nombre_tarjeta = Column(String)
@@ -208,15 +208,62 @@ class SensorCreate(BaseModel):
     unidad: Optional[str] = None # [NUEVO]
     id_nodo: str
 
+SensorType = Literal["TEMPERATURE", "HUMIDITY", "PRESSURE", "DIFFERENTIAL_PRESSURE", "AIR_QUALITY", "CONTACT"]
+SENSOR_TYPE_INFO = {
+    "TEMPERATURE": ("Temperatura", "°C"),
+    "HUMIDITY": ("Humedad", "%"),
+    "PRESSURE": ("Presión", "Pa"),
+    "DIFFERENTIAL_PRESSURE": ("Presión Diferencial", "Pa"),
+    "AIR_QUALITY": ("Calidad de Aire", "ppm"),
+    "CONTACT": ("Contacto", ""),
+}
+
+
+def resolve_sensor_db_id(device_id: str, sensor_id: str, sensor_type: SensorType | None):
+    """Conserva las ROM históricas; ':' queda reservado para aislar IDs locales."""
+    if not sensor_id or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", sensor_id):
+        raise ValueError("INVALID_SENSOR_ID")
+    if re.fullmatch(r"[0-9a-fA-F]{16}", sensor_id):
+        if sensor_type not in (None, "TEMPERATURE"):
+            raise ValueError("INVALID_SENSOR_TYPE")
+        return sensor_id.upper()  # Misma normalización que el receptor legacy.
+    if sensor_type not in SENSOR_TYPE_INFO:
+        raise ValueError("INVALID_SENSOR_TYPE")
+    return f"{device_id}:{sensor_id}"
+
+
 class ReadingIn(BaseModel):
-    rom: str = Field(pattern=r"^[0-9a-fA-F]{16}$")
+    sensor_id: str | None = None
+    rom: str | None = None  # Solo compatibilidad; sensor_id tiene prioridad.
+    type: SensorType | None = None
     value: float | None = None
     status: Literal["OK", "SENSOR_DISCONNECTED", "INVALID_READING"]
+
+    @model_validator(mode="after")
+    def normalize_identity(self):
+        if self.sensor_id is None:
+            if not self.rom or not re.fullmatch(r"[0-9a-fA-F]{16}", self.rom):
+                raise ValueError("Se requiere sensor_id o una ROM legacy válida")
+            self.sensor_id = self.rom
+            self.type = "TEMPERATURE"
+        resolve_sensor_db_id("", self.sensor_id, self.type)
+        if self.type is None:  # ROM explícita en el campo nuevo.
+            self.type = "TEMPERATURE"
+        return self
 
 class TelemetrySampleIn(BaseModel):
     sequence: int = Field(ge=0, le=9223372036854775807)
     measured_at: datetime.datetime | None = None
-    readings: list[ReadingIn] = Field(default_factory=list)
+    # Un reading genérico mal formado se rechaza en su sample, no en todo el batch.
+    readings: list[Annotated[ReadingIn | dict, Field(union_mode="left_to_right")]] = Field(default_factory=list)
+
+    @field_validator("readings")
+    @classmethod
+    def preserve_legacy_validation(cls, readings):
+        for reading in readings:
+            if isinstance(reading, dict) and "sensor_id" not in reading and "type" not in reading:
+                ReadingIn.model_validate(reading)
+        return readings
 
 class TelemetryBatchRequest(BaseModel):
     firmware: str
@@ -1112,16 +1159,18 @@ def utc_time(value):
 
 
 def sample_rejection(sample, sensors, device_id):
-    roms = [reading.rom.upper() for reading in sample.readings]
-    if len(set(roms)) != len(roms):
-        return "DUPLICATE_ROM"
-    for reading in sample.readings:
+    if any(not isinstance(reading, ReadingIn) for reading in sample.readings):
+        return "INVALID_READING"
+    sensor_ids = [resolve_sensor_db_id(device_id, reading.sensor_id, reading.type) for reading in sample.readings]
+    if len(set(sensor_ids)) != len(sensor_ids):
+        return "DUPLICATE_ROM" if all(":" not in sid for sid in sensor_ids) else "DUPLICATE_SENSOR_ID"
+    for reading, sensor_id in zip(sample.readings, sensor_ids):
         if reading.status == "OK":
             if reading.value is None or not math.isfinite(reading.value):
                 return "INVALID_VALUE"
         elif reading.value is not None:
             return "ERROR_STATUS_REQUIRES_NULL"
-        sensor = sensors.get(reading.rom.upper())
+        sensor = sensors.get(sensor_id)
         if sensor is not None and sensor.id_nodo != device_id:
             return "SENSOR_OWNERSHIP_CONFLICT"
     return None
@@ -1160,9 +1209,10 @@ async def ingest(
                     ack.duplicate_sequences.append(sample.sequence)
                     continue
                 # Valida toda la adquisicion antes de crear sensores, eventos o sample.
-                roms = [reading.rom.upper() for reading in sample.readings]
+                sensor_ids = [resolve_sensor_db_id(device_id, reading.sensor_id, reading.type)
+                              for reading in sample.readings if isinstance(reading, ReadingIn)]
                 sensors = {sensor.id: sensor for sensor in db.query(Sensor).filter(
-                    Sensor.id.in_(roms)).order_by(Sensor.id).with_for_update().all()}
+                    Sensor.id.in_(sensor_ids)).order_by(Sensor.id).with_for_update().all()}
                 reason = sample_rejection(sample, sensors, device_id)
                 if reason:
                     ack.rejected_sequences.append(RejectedSequence(sequence=sample.sequence, reason=reason))
@@ -1174,16 +1224,17 @@ async def ingest(
                 db.add(acquisition)
                 db.flush()
                 for reading in sample.readings:
-                    rom = reading.rom.upper()
-                    sensor = sensors.get(rom)
+                    sensor_id = resolve_sensor_db_id(device_id, reading.sensor_id, reading.type)
+                    sensor = sensors.get(sensor_id)
                     if sensor is None:
-                        sensor = Sensor(id=rom, id_nodo=device_id, nombre_tarjeta=f"Nuevo {rom}",
-                                        tipo="Temperatura", unidad="°C", visible=False)
+                        tipo, unidad = SENSOR_TYPE_INFO[reading.type]
+                        sensor = Sensor(id=sensor_id, id_nodo=device_id, nombre_tarjeta=f"Nuevo {reading.sensor_id}",
+                                        tipo=tipo, unidad=unidad, visible=False)
                         db.add(sensor)
                         db.flush()
-                        db.add(Evento(tipo_evento="SENSOR_DETECTADO", id_sensor=rom,
-                                      detalle=f"Nuevo sensor {rom} en {device_id}"))
-                    previous = db.query(Lectura.status).filter(Lectura.id_sensor == rom).order_by(
+                        db.add(Evento(tipo_evento="SENSOR_DETECTADO", id_sensor=sensor_id,
+                                      detalle=f"Nuevo sensor {reading.sensor_id} en {device_id}"))
+                    previous = db.query(Lectura.status).filter(Lectura.id_sensor == sensor_id).order_by(
                         Lectura.ts.desc(), Lectura.id.desc()).first()
                     previous_status = previous[0] if previous else None
                     transition = None
@@ -1192,19 +1243,19 @@ async def ingest(
                     elif previous_status == "SENSOR_DISCONNECTED" and reading.status == "OK":
                         transition = "RECONECTADO"
                     if transition:
-                        db.add(Evento(tipo_evento=transition, id_sensor=rom, ts=event_time,
+                        db.add(Evento(tipo_evento=transition, id_sensor=sensor_id, ts=event_time,
                                       detalle=f"Estado de sonda: {reading.status}"))
                     value = None
                     if reading.status == "OK":
                         value = reading.value + (sensor.calibration_offset or 0)
                         for event_type, message in evaluate_alarm(sensor, value, event_time):
-                            db.add(Evento(tipo_evento=event_type, id_sensor=rom, ts=event_time, detalle=message))
+                            db.add(Evento(tipo_evento=event_type, id_sensor=sensor_id, ts=event_time, detalle=message))
                             notifications.append((sensor.nombre_tarjeta, event_type, message))
                     elif (sensor.alarm_state or "NORMAL").startswith("PENDING_"):
                         sensor.alarm_state = "NORMAL"
                         sensor.alarm_pending_since = None
                     db.add(Lectura(id_nodo=device_id, sequence=sample.sequence, sample_id=acquisition.id,
-                                   id_sensor=rom, valor=value, measured_at=measured_at, status=reading.status))
+                                   id_sensor=sensor_id, valor=value, measured_at=measured_at, status=reading.status))
                 # Hace visibles las lecturas anteriores del mismo batch (autoflush=False).
                 db.flush()
                 ack.accepted_sequences.append(sample.sequence)

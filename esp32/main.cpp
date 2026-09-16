@@ -1,4 +1,4 @@
-// ESP32 DevKit V1 / ESP-WROOM-32: DS18B20 en GPIO4, cola FIFO y HTTPS con ACK.
+// ESP32 DevKit V1: DS18B20 GPIO4 + AHT10 I2C, cola FIFO y HTTPS con ACK.
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiProv.h>
@@ -10,6 +10,8 @@
 #include <ArduinoJson.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
+#include <Wire.h>
+#include <Adafruit_AHTX0.h> // Dependencia local con esperas acotadas: libraries/Adafruit_AHTX0.
 #include <time.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -21,16 +23,34 @@
 #include <algorithm>
 #include <limits.h>
 
-#define FIRMWARE_VERSION "0.2.0"
-const char* TELEMETRY_URL = "https://hi-sens-t-production.up.railway.app/api/v1/telemetry";
+#define FIRMWARE_VERSION "0.3.0"
+const char* TELEMETRY_URL = "https://mvp-hisens-v5-production.up.railway.app/api/v1/telemetry";
 // Configurar una CA real antes de habilitar HTTPS; nunca se omite su validación.
 static const char ROOT_CA[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----
-PEGAR_AQUI_CERTIFICADO_CA_REAL
+MIICpjCCAiugAwIBAgIRAIchZfw0tuX7qK3Vs3BftTowCgYIKoZIzj0EAwMwTzEL
+MAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2VhcmNo
+IEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDIwHhcNMjYwNTEzMDAwMDAwWhcN
+MzIwOTAyMjM1OTU5WjAuMQswCQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzEQMA4G
+A1UEAxMHUm9vdCBZRTB2MBAGByqGSM49AgEGBSuBBAAiA2IABDwS/6vhrcVqcbBo
++wgdI3fwn9x7DNJJOY/lTOti0vkwuRN87RhEhTH17E7XyFjWsPYhIPt/wzOqxTd2
+b+4ZJNy9ID04YywF9U5zasDVyGSNErVNtz8uSGh5izW87j77GaOB6zCB6DAOBgNV
+HQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwEwDwYDVR0TAQH/BAUwAwEB
+/zAdBgNVHQ4EFgQUo8gmWo6hTNA1Y/ybI8g6rlbzT1YwHwYDVR0jBBgwFoAUfEKW
+rt5LSDv6kviejM9ti6lyN5UwMgYIKwYBBQUHAQEEJjAkMCIGCCsGAQUFBzAChhZo
+dHRwOi8veDIuaS5sZW5jci5vcmcvMBMGA1UdIAQMMAowCAYGZ4EMAQIBMCcGA1Ud
+HwQgMB4wHKAaoBiGFmh0dHA6Ly94Mi5jLmxlbmNyLm9yZy8wCgYIKoZIzj0EAwMD
+aQAwZgIxAMU19WCtmxVND8UHBZRoma49Z7jPs64Dma0eTu1OChVbB/2J7GV3nvYK
+Ax54uk1G9QIxAO0miLVJu8PLNiXXXkiE/gsK3CTRTF/aeo4bMX42Zw40csRU6AC2
+6hSW1/IWaas6dg==
 -----END CERTIFICATE-----
+
 )EOF";
 
 constexpr uint8_t ONE_WIRE_PIN = 4;
+constexpr uint8_t I2C_SDA_PIN = 21;
+constexpr uint8_t I2C_SCL_PIN = 22;
+constexpr uint32_t AHT_RETRY_MS = 30000UL;
 constexpr uint8_t WIFI_RESET_PIN = 0;
 constexpr uint32_t SAMPLE_INTERVAL_MS = 60000UL;
 constexpr uint32_t NTP_RETRY_MS = 30000UL;
@@ -63,6 +83,9 @@ std::deque<String> unsavedSamples;
 
 OneWire oneWire(ONE_WIRE_PIN);
 DallasTemperature temperatureSensors(&oneWire);
+Adafruit_AHTX0 aht;
+bool ahtAvailable = false;
+uint32_t nextAhtAttempt = 0;
 // Se conservan ROMs ausentes para reportar desconexiones sin reasignar identidades.
 std::vector<std::array<uint8_t, 8>> sensorAddress;
 bool sensorRomsDirty = false;
@@ -228,7 +251,7 @@ void discoverTemperatureSensors() {
             sensorRomsDirty = true;
             Serial.printf("[TEMP] ROM detectada: %s\n", addressToString(address.data()).c_str());
         }
-        temperatureSensors.setResolution(address.data(), 12);
+        //temperatureSensors.setResolution(address.data(), 12);
     }
     oneWire.reset_search();
     sortSensorAddresses();
@@ -245,6 +268,50 @@ const char* classifyTemperature(float value) {
     if (!isfinite(value) || value < -55.0f || value > 125.0f) return "INVALID_READING";
     // 85 C es válido después de una conversión completa, salvo otra evidencia de error.
     return "OK";
+}
+
+bool ahtResponds() {
+    Wire.beginTransmission(AHTX0_I2CADDR_DEFAULT);
+    return Wire.endTransmission() == 0;
+}
+
+void discoverAht() {
+    if (ahtAvailable || !due(millis(), nextAhtAttempt)) return;
+    // begin() usa la dependencia local con timeout; un AHT averiado no detiene DS18B20.
+    ahtAvailable = aht.begin();
+    nextAhtAttempt = millis() + AHT_RETRY_MS;
+    Serial.println(ahtAvailable ? "[AHT] Sensor disponible." : "[AHT] No disponible; se reintentara.");
+}
+
+void addAhtReadings(JsonArray readings) {
+    sensors_event_t humidity = {}, temperature = {};
+    const char* status = "SENSOR_DISCONNECTED";
+    if (ahtResponds()) {
+        status = "INVALID_READING";
+        if (ahtAvailable && aht.getEvent(&humidity, &temperature) &&
+            isfinite(temperature.temperature) && temperature.temperature >= -40.0f && temperature.temperature <= 85.0f &&
+            isfinite(humidity.relative_humidity) && humidity.relative_humidity >= 0.0f && humidity.relative_humidity <= 100.0f) {
+            status = "OK";
+        } else if (!ahtResponds()) {
+            status = "SENSOR_DISCONNECTED";
+        }
+    }
+    if (strcmp(status, "OK") != 0 && ahtAvailable) {
+        ahtAvailable = false;
+        nextAhtAttempt = millis() + AHT_RETRY_MS;
+    }
+    // Ambos canales pertenecen a la misma adquisición y fallan juntos.
+    for (size_t channel = 0; channel < 2; ++channel) {
+        JsonObject reading = readings.add<JsonObject>();
+        reading["sensor_id"] = channel == 0 ? "AHT10-01-TEMP" : "AHT10-01-HUM";
+        reading["type"] = channel == 0 ? "TEMPERATURE" : "HUMIDITY";
+        reading["status"] = status;
+        reading["value"] = nullptr;
+        if (strcmp(status, "OK") == 0) {
+            const float value = channel == 0 ? temperature.temperature : humidity.relative_humidity;
+            reading["value"] = roundf(value * 100.0f) / 100.0f;
+        }
+    }
 }
 
 String filesystemPath(const char* relative) { return String("/littlefs") + relative; }
@@ -399,15 +466,40 @@ void takeTemperatureSample() {
     sample["measured_at"] = nullptr;
     if (validClock()) sample["measured_at"] = timestampUTC(time(nullptr));
     JsonArray readings = sample["readings"].to<JsonArray>();
-    for (const auto& address : sensorAddress) {
-        const float value = temperatureSensors.getTempC(address.data());
-        const char* status = classifyTemperature(value);
-        JsonObject reading = readings.add<JsonObject>();
-        reading["rom"] = addressToString(address.data());
-        reading["status"] = status;
-        reading["value"] = nullptr;
-        if (strcmp(status, "OK") == 0) reading["value"] = roundf(value * 100.0f) / 100.0f;
+for (const auto& address : sensorAddress) {
+
+    const float value =
+        temperatureSensors.getTempC(address.data());
+
+    const char* status =
+        classifyTemperature(value);
+
+    Serial.printf(
+        "[TEMP] ROM=%s raw=%.2f status=%s\n",
+        addressToString(address.data()).c_str(),
+        value,
+        status
+    );
+
+    JsonObject reading =
+        readings.add<JsonObject>();
+
+    reading["sensor_id"] =
+        addressToString(address.data());
+    reading["type"] = "TEMPERATURE";
+
+    reading["status"] =
+        status;
+
+    reading["value"] =
+        nullptr;
+
+    if (strcmp(status, "OK") == 0) {
+        reading["value"] =
+            roundf(value * 100.0f) / 100.0f;
     }
+}
+    addAhtReadings(readings);
     if (!canAllocate || sample.overflowed()) {
         ++unpersistedSamples;
         Serial.printf("[SAMPLE] CRITICO: adquisicion sin persistir; total=%lu (NVS/memoria).\n", static_cast<unsigned long>(unpersistedSamples));
@@ -434,10 +526,23 @@ bool validStoredSample(JsonDocument& sample) {
         (!sample["measured_at"].isNull() && !sample["measured_at"].is<const char*>()) ||
         !sample["readings"].is<JsonArray>()) return false;
     for (JsonObject reading : sample["readings"].as<JsonArray>()) {
-        const char* rom = reading["rom"] | "";
         const char* status = reading["status"] | "";
-        if (strlen(rom) != 16) return false;
-        for (const char* c = rom; *c; ++c) if (!isxdigit(static_cast<unsigned char>(*c))) return false;
+        if (reading["sensor_id"].isUnbound()) {
+            // 0.2.0: se envía intacta, con el mismo sequence, sin migrar el FIFO.
+            const char* rom = reading["rom"] | "";
+            if (strlen(rom) != 16) return false;
+            for (const char* c = rom; *c; ++c) if (!isxdigit(static_cast<unsigned char>(*c))) return false;
+        } else {
+            const char* sensorId = reading["sensor_id"] | "";
+            const char* type = reading["type"] | "";
+            if (!strlen(sensorId) || strlen(sensorId) > 128) return false;
+            for (const char* c = sensorId; *c; ++c)
+                if (!isalnum(static_cast<unsigned char>(*c)) && *c != '-' && *c != '_' && *c != '.') return false;
+            bool validType = false;
+            for (const char* allowed : {"TEMPERATURE", "HUMIDITY", "PRESSURE", "DIFFERENTIAL_PRESSURE", "AIR_QUALITY", "CONTACT"})
+                if (strcmp(type, allowed) == 0) validType = true;
+            if (!validType) return false;
+        }
         if (strcmp(status, "OK") == 0) {
             if (!reading["value"].is<float>() || !isfinite(reading["value"].as<float>())) return false;
         } else if (strcmp(status, "SENSOR_DISCONNECTED") == 0 || strcmp(status, "INVALID_READING") == 0) {
@@ -499,7 +604,7 @@ bool buildBatch(JsonDocument& batchDoc) {
             if (!valid) {
                 input.close();
                 if (samples.size()) return !batchDoc.overflowed();
-                // Copia durable antes de retirar una línea corrupta/legacy del FIFO.
+                // Copia durable antes de retirar una línea corrupta del FIFO.
                 if (!deadLetterPrefix(consumed) || !removePrefixBytes(consumed)) return false;
                 Serial.println("[FS] Linea local invalida preservada en dead-letter.");
                 break;
@@ -755,27 +860,120 @@ void manageTelemetryUpload() {
 
 void setup() {
     Serial.begin(115200);
+    delay(1000);
+
+    Serial.println();
+    Serial.println("========== INICIO ==========");
+
+    Serial.println("[DEBUG] 1 - createNodeIdentity()");
     createNodeIdentity();
+
+    Serial.println("[DEBUG] 2 - initSequenceState()");
     initSequenceState();
+
+    Serial.println("[DEBUG] 3 - loadSensorAddresses()");
     loadSensorAddresses();
+
+    Serial.println("[DEBUG] 4 - LittleFS.begin()");
     fsMounted = LittleFS.begin(false);
-    if (fsMounted) recoverLogIfNecessary();
-    else Serial.println("[FS] CRITICO: montaje fallido; flash preservada, se reintentara.");
+
+    if (fsMounted) {
+        Serial.println("[DEBUG] LittleFS OK");
+
+        Serial.println("[DEBUG] 5 - recoverLogIfNecessary()");
+        recoverLogIfNecessary();
+
+        Serial.println("[DEBUG] recoverLogIfNecessary OK");
+    } else {
+        Serial.println("[FS] CRITICO: montaje fallido.");
+    }
+
+    Serial.println("[DEBUG] 6 - discoverTemperatureSensors()");
     discoverTemperatureSensors();
+    Serial.println("[DEBUG] discoverTemperatureSensors OK");
+
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+    Wire.setTimeOut(50);
+    discoverAht();
+
+    Serial.println("[DEBUG] 7 - configurando boton");
     pinMode(WIFI_RESET_PIN, INPUT_PULLUP);
+
+    Serial.println("[DEBUG] 8 - WiFi.onEvent()");
     WiFi.onEvent(sysProvEvent);
+    Serial.println("[DEBUG] WiFi.onEvent OK");
+
+    Serial.println("[DEBUG] 9 - WiFi.mode()");
     WiFi.mode(WIFI_STA);
+    Serial.println("[DEBUG] WiFi.mode OK");
+
+    Serial.println("[DEBUG] 10 - WiFi.setSleep(false)");
     WiFi.setSleep(false);
+
+    Serial.println("[DEBUG] 11 - WiFi.setAutoReconnect()");
     WiFi.setAutoReconnect(true);
+
+    Serial.println("[DEBUG] 12 - WiFi.persistent()");
     WiFi.persistent(true);
-    nextWiFiAttempt = millis() + WIFI_BACKOFF_MS[0] + esp_random() % 1000;
-    WiFiProv.initProvision(NETWORK_PROV_SCHEME_BLE, NETWORK_PROV_SCHEME_HANDLER_FREE_BTDM);
-    WiFiProv.beginProvision(NETWORK_PROV_SCHEME_BLE, NETWORK_PROV_SCHEME_HANDLER_FREE_BTDM,
-                           NETWORK_PROV_SECURITY_1, provisioningPop, provisioningName);
-    Serial.printf("[SYS] node=%s firmware=%s\n", nodeId, FIRMWARE_VERSION);
-    if (!caConfigured()) Serial.println("[HTTPS] CA pendiente de configurar; solo almacenamiento local.");
-    if (deviceApiKey.isEmpty()) Serial.println("[NVS] Falta API key; provisionar mediante SETKEY.");
+
+    nextWiFiAttempt =
+        millis() +
+        WIFI_BACKOFF_MS[0] +
+        esp_random() % 1000;
+
+    Serial.println("[DEBUG] 13 - WiFiProv.initProvision()");
+
+    WiFiProv.initProvision(
+        NETWORK_PROV_SCHEME_BLE,
+        NETWORK_PROV_SCHEME_HANDLER_FREE_BTDM
+    );
+
+    Serial.println("[DEBUG] WiFiProv.initProvision OK");
+
+    Serial.println("[DEBUG] 14 - WiFiProv.beginProvision()");
+
+    WiFiProv.beginProvision(
+        NETWORK_PROV_SCHEME_BLE,
+        NETWORK_PROV_SCHEME_HANDLER_FREE_BTDM,
+        NETWORK_PROV_SECURITY_1,
+        provisioningPop,
+        provisioningName
+    );
+
+    Serial.println("[DEBUG] WiFiProv.beginProvision OK");
+
+    Serial.printf(
+        "[SYS] node=%s firmware=%s\n",
+        nodeId,
+        FIRMWARE_VERSION
+    );
+
+    Serial.printf(
+        "[BLE] Nombre esperado: %s\n",
+        provisioningName
+    );
+
+    Serial.printf(
+        "[BLE] PoP esperado: %s\n",
+        provisioningPop
+    );
+
+    if (!caConfigured()) {
+        Serial.println(
+            "[HTTPS] CA pendiente de configurar; solo almacenamiento local."
+        );
+    }
+
+    if (deviceApiKey.isEmpty()) {
+        Serial.println(
+            "[NVS] Falta API key; provisionar mediante SETKEY."
+        );
+    }
+
+    Serial.println("[DEBUG] 15 - manageSampling()");
     manageSampling();
+
+    Serial.println("[DEBUG] SETUP COMPLETO");
 }
 
 void loop() {
@@ -783,6 +981,7 @@ void loop() {
     manageWiFiResetButton();
     manageWiFi();
     manageNTP();
+    discoverAht();
     manageSampling();
     manageTelemetryUpload();
     delay(1);
