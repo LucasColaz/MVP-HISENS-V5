@@ -1,5 +1,9 @@
 .env
 .env.*
+!.env.example
+docker-compose.local.yml
+pg_data/
+*.log
 .venv/
 venv/
 __pycache__/

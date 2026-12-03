@@ -24,7 +24,9 @@
 #include <limits.h>
 
 #define FIRMWARE_VERSION "0.3.0"
-const char* TELEMETRY_URL = "https://mvp-hisens-v5-production.up.railway.app/api/v1/telemetry";
+// Dominio base del servidor HI-SENS (sin barra final), ej. "https://hisens.tudominio.com"
+#define SERVER_URL "https://tu-dominio.com"
+const char* TELEMETRY_URL = SERVER_URL "/api/v1/telemetry";
 // Configurar una CA real antes de habilitar HTTPS; nunca se omite su validación.
 static const char ROOT_CA[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----

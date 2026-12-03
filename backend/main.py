@@ -23,6 +23,7 @@ import re
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse, StreamingResponse
 import os
+from pathlib import Path
 import csv
 import io
 # --- LIBRERÍAS NUEVAS (Email y Scheduler) ---
@@ -482,24 +483,108 @@ async def get_current_admin_user(current_user: Annotated[User, Depends(get_curre
     return current_user
 
 # --- TAREA ASÍNCRONA: Enviar Email ---
+SMTP_PLACEHOLDER_MARKERS = (
+    "placeholder",
+    "changeme",
+    "tu-email",
+    "tu_email",
+    "tu-correo",
+    "tu_correo",
+    "tu-app-password",
+    "tu_app_password",
+    "example.com",
+)
+
+
+def _is_missing_or_placeholder(value: Optional[str]) -> bool:
+    if value is None:
+        return True
+    cleaned = str(value).strip()
+    if not cleaned:
+        return True
+    if cleaned.startswith("<") and cleaned.endswith(">"):
+        return True
+    lowered = cleaned.lower()
+    return any(marker in lowered for marker in SMTP_PLACEHOLDER_MARKERS)
+
+
+def resolve_smtp_config(conf_dict: Optional[dict] = None) -> Optional[dict]:
+    """Resuelve configuración SMTP desde DB con fallback a variables de entorno."""
+    source = conf_dict or {}
+
+    def pick(db_key: str, env_key: str, default: Optional[str] = None) -> Optional[str]:
+        val = source.get(db_key)
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+        env_val = os.getenv(env_key)
+        if env_val is not None and env_val.strip() != "":
+            return env_val.strip()
+        return default
+
+    host = pick("smtp_host", "SMTP_HOST")
+    user = pick("smtp_user", "SMTP_USER")
+    password = pick("smtp_pass", "SMTP_PASS")
+    from_addr = pick("smtp_from", "SMTP_FROM") or user
+    raw_port = pick("smtp_port", "SMTP_PORT", "587")
+    raw_tls = source.get("smtp_tls")
+    if raw_tls is None or str(raw_tls).strip() == "":
+        raw_tls = os.getenv("SMTP_TLS", "true")
+
+    if (
+        _is_missing_or_placeholder(host)
+        or _is_missing_or_placeholder(user)
+        or _is_missing_or_placeholder(password)
+        or _is_missing_or_placeholder(from_addr)
+        or "@" not in from_addr
+    ):
+        return None
+
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        logger.warning("Puerto SMTP inválido (%r); se omite envío de email.", raw_port)
+        return None
+
+    if not 1 <= port <= 65535:
+        logger.warning("Puerto SMTP fuera de rango (%d); se omite envío de email.", port)
+        return None
+
+    starttls = str(raw_tls).strip().lower() in ("true", "1", "yes", "on")
+    ssl_tls = port == 465 and not starttls
+
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "from_addr": from_addr,
+        "starttls": starttls,
+        "ssl_tls": ssl_tls,
+    }
+
+
 async def enviar_email_alerta(conf_dict: dict, destinatarios: List[str], asunto: str, cuerpo: str):
+    smtp = resolve_smtp_config(conf_dict)
+    if not smtp or not destinatarios:
+        logger.warning("SMTP no configurado o con placeholders; se omite envío de email.")
+        return
     try:
         conf = ConnectionConfig(
-            MAIL_USERNAME = conf_dict.get("smtp_user"),
-            MAIL_PASSWORD = conf_dict.get("smtp_pass"),
-            MAIL_FROM = conf_dict.get("smtp_from"),
-            MAIL_PORT = int(conf_dict.get("smtp_port", 587)),
-            MAIL_SERVER = conf_dict.get("smtp_host"),
-            MAIL_STARTTLS = str(conf_dict.get("smtp_tls")).lower() == "true",
-            MAIL_SSL_TLS = False,
-            USE_CREDENTIALS = True,
-            VALIDATE_CERTS = True
+            MAIL_USERNAME=smtp["user"],
+            MAIL_PASSWORD=smtp["password"],
+            MAIL_FROM=smtp["from_addr"],
+            MAIL_PORT=smtp["port"],
+            MAIL_SERVER=smtp["host"],
+            MAIL_STARTTLS=smtp["starttls"],
+            MAIL_SSL_TLS=smtp["ssl_tls"],
+            USE_CREDENTIALS=True,
+            VALIDATE_CERTS=True,
         )
         message = MessageSchema(
             subject=asunto,
             recipients=destinatarios,
             body=cuerpo,
-            subtype=MessageType.html
+            subtype=MessageType.html,
         )
         fm = FastMail(conf)
         await fm.send_message(message)
@@ -562,8 +647,9 @@ async def ejecutar_limpieza_diaria():
 
 
 # --- 6. Inicialización App ---
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 app = FastAPI(title="HI-SENS API")
-app.mount("/web", StaticFiles(directory="web"), name="web")
+app.mount("/web", StaticFiles(directory=str(WEB_DIR)), name="web")
 
 scheduler = AsyncIOScheduler(timezone="UTC")
 
@@ -592,25 +678,25 @@ def seed_database(db: Session):
         initial_admin_password = os.getenv("INITIAL_ADMIN_PASSWORD")
 
         if not initial_admin_password:
-            raise RuntimeError(
-                "INITIAL_ADMIN_PASSWORD debe estar configurada "
-                "para crear el administrador inicial."
+            logger.warning(
+                "INITIAL_ADMIN_PASSWORD no está configurada; "
+                "se omite la creación del administrador inicial."
+            )
+        else:
+            admin_user = Usuario(
+                username="admin",
+                nombre_completo="Administrador",
+                email="admin@hospital.com",
+                hashed_password=get_password_hash(initial_admin_password),
+                rol="Admin",
+                activo=True,
+                force_password_change=False,
             )
 
-        admin_user = Usuario(
-            username="admin",
-            nombre_completo="Administrador",
-            email="admin@hospital.com",
-            hashed_password=get_password_hash(INITAL_ADMIN_PASSWORD),
-            rol="Admin",
-            activo=True,
-            force_password_change=False,
-        )
+            db.add(admin_user)
+            db.flush()
 
-        db.add(admin_user)
-        db.flush()
-
-        logger.info("Usuario administrador inicial creado.")
+            logger.info("Usuario administrador inicial creado.")
 
     # ---------------------------------------------------------
     # 2. Usuario interno del sistema
@@ -953,6 +1039,8 @@ def logs_conn(u: Annotated[User, Depends(get_current_tecnico_user)], db: Session
 def get_conf(u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db)):
     items = db.query(Configuracion).all()
     d = {i.id: i.valor for i in items}
+    if d.get("smtp_port") == "":
+        d["smtp_port"] = None
     return ConfiguracionGet(**d)
 
 @app.put("/api/configuracion", response_model=ConfiguracionGet)
@@ -1262,7 +1350,7 @@ async def ingest(
             conf_dict, emails = {}, []
             if notifications:
                 conf_dict = {c.id: c.valor for c in db.query(Configuracion).all()}
-                if conf_dict.get("smtp_host"):
+                if resolve_smtp_config(conf_dict):
                     users = db.query(Usuario).filter(
                         Usuario.rol.in_(["Admin", "Supervisor"]), Usuario.activo == True).all()
                     emails = [user.email for user in users if user.email and "@" in user.email]
@@ -1311,17 +1399,19 @@ async def request_password_recovery(
     # 3. Construir Link (Detecta automáticamente la URL del servidor)
     # Nota: Asume que el frontend está en la misma URL base bajo /web/
     base_url = str(request.base_url).rstrip("/")
+    if base_url.startswith("http://") and request.headers.get("x-forwarded-proto", "").lower() == "https":
+        base_url = "https://" + base_url[len("http://"):]
     link = f"{base_url}/web/recover-password.html?token={token}"
     
     # 4. Enviar Email
     configs = db.query(Configuracion).all()
     conf_dict = {c.id: c.valor for c in configs}
     
-    if conf_dict.get("smtp_host"):
+    if resolve_smtp_config(conf_dict):
         html = f"""
         <div style="font-family: Arial; padding: 20px; border: 1px solid #ccc; border-radius: 8px;">
             <h2 style="color: #0056b3;">Recuperación de Contraseña</h2>
-            <p>Hola <strong>{user.nombre_completo}</strong>,</p>
+            <p>Hola <strong>{escape(user.nombre_completo or user.username)}</strong>,</p>
             <p>Recibimos una solicitud para restablecer tu contraseña en HI-SENS.</p>
             <p>Haz clic en el siguiente botón para crear una nueva clave:</p>
             <a href="{link}" style="background: #007bff; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; display: inline-block;">Restablecer Contraseña</a>
