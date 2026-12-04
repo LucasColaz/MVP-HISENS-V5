@@ -41,24 +41,21 @@ window.fetchWithToken = async function(url, options = {}) {
 // Los permisos de navegación solo controlan la UI; el backend autoriza cada operación.
 function checkPagePermission() {
   const rol = validatedRole;
-  const path = window.location.pathname;
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
   if (!rol) return false;
 
   // Nodos: Solo Admin
-  if (path.endsWith('nodos.html') && rol !== 'Admin') {
+  if (path === '/nodos' && rol !== 'Admin') {
     return false;
   }
 
   // Config, Registros, Usuarios: Solo Admin
-  if ( (path.endsWith('config.html') || 
-         path.endsWith('registros.html') || 
-         path.endsWith('usuarios.html')) 
-       && rol !== 'Admin') {
+  if (['/config', '/registros', '/usuarios'].includes(path) && rol !== 'Admin') {
     return false;
   }
 
   // Alarmas: Tecnico, Supervisor, Admin
-  if (path.endsWith('alarmas.html') && !['Admin', 'Supervisor', 'Tecnico'].includes(rol)) {
+  if (path === '/alarmas' && !['Admin', 'Supervisor', 'Tecnico'].includes(rol)) {
     return false;
   }
   
@@ -110,7 +107,7 @@ function setupProfileLink() {
   const profileLinks = document.querySelectorAll('.header-user a');
   profileLinks.forEach(link => {
     if (link.textContent.trim() === "Configurar Usuario") {
-       link.href = "/web/perfil.html";
+       link.href = "/perfil";
     }
   });
 }

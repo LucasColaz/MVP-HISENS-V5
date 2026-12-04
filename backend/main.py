@@ -650,27 +650,53 @@ async def ejecutar_limpieza_diaria():
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 app = FastAPI(title="HI-SENS API")
 
-
-@app.get("/", include_in_schema=False)
-def serve_login():
-    return FileResponse(str(WEB_DIR / "login.html"))
-
-
-@app.get("/panel", include_in_schema=False)
-def serve_panel():
-    return FileResponse(str(WEB_DIR / "index.html"))
-
-
-@app.get("/web/login.html", include_in_schema=False)
-def redirect_legacy_login():
-    return RedirectResponse(url="/", status_code=301)
-
-
-@app.get("/web/index.html", include_in_schema=False)
-def redirect_legacy_index():
-    return RedirectResponse(url="/panel", status_code=301)
+WEB_PAGE_ROUTES = {
+    "/": "login.html",
+    "/panel": "index.html",
+    "/alarmas": "alarmas.html",
+    "/config": "config.html",
+    "/forgot-password": "forgot-password.html",
+    "/nodos": "nodos.html",
+    "/perfil": "perfil.html",
+    "/recover-password": "recover-password.html",
+    "/registros": "registros.html",
+    "/reset-password": "reset-password.html",
+    "/usuarios": "usuarios.html",
+}
 
 
+def _register_web_routes(application: FastAPI) -> None:
+    """Registra rutas limpias y redirecciones 301 desde URLs .html antes de /web."""
+    for clean_path, filename in WEB_PAGE_ROUTES.items():
+        file_path = str(WEB_DIR / filename)
+
+        def make_page_handler(target_file: str):
+            def serve_page():
+                return FileResponse(target_file)
+            return serve_page
+
+        def make_redirect_handler(target_url: str):
+            def redirect_legacy(request: Request):
+                url = f"{target_url}?{request.url.query}" if request.url.query else target_url
+                return RedirectResponse(url=url, status_code=301)
+            return redirect_legacy
+
+        application.add_api_route(
+            clean_path,
+            make_page_handler(file_path),
+            methods=["GET"],
+            include_in_schema=False,
+        )
+        for legacy_path in (f"/{filename}", f"/web/{filename}"):
+            application.add_api_route(
+                legacy_path,
+                make_redirect_handler(clean_path),
+                methods=["GET"],
+                include_in_schema=False,
+            )
+
+
+_register_web_routes(app)
 app.mount("/web", StaticFiles(directory=str(WEB_DIR)), name="web")
 
 scheduler = AsyncIOScheduler(timezone="UTC")
@@ -1416,11 +1442,10 @@ async def request_password_recovery(
     token = create_recovery_token(user.email)
     
     # 3. Construir Link (Detecta automáticamente la URL del servidor)
-    # Nota: Asume que el frontend está en la misma URL base bajo /web/
     base_url = str(request.base_url).rstrip("/")
     if base_url.startswith("http://") and request.headers.get("x-forwarded-proto", "").lower() == "https":
         base_url = "https://" + base_url[len("http://"):]
-    link = f"{base_url}/web/recover-password.html?token={token}"
+    link = f"{base_url}/recover-password?token={token}"
     
     # 4. Enviar Email
     configs = db.query(Configuracion).all()
