@@ -21,7 +21,7 @@ from pwdlib.hashers.argon2 import Argon2Hasher
 from pwdlib.hashers.bcrypt import BcryptHasher
 import re 
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 import os
 from pathlib import Path
 import csv
@@ -649,12 +649,31 @@ async def ejecutar_limpieza_diaria():
 # --- 6. Inicialización App ---
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 app = FastAPI(title="HI-SENS API")
+
+
+@app.get("/", include_in_schema=False)
+def serve_login():
+    return FileResponse(str(WEB_DIR / "login.html"))
+
+
+@app.get("/panel", include_in_schema=False)
+def serve_panel():
+    return FileResponse(str(WEB_DIR / "index.html"))
+
+
+@app.get("/web/login.html", include_in_schema=False)
+def redirect_legacy_login():
+    return RedirectResponse(url="/", status_code=301)
+
+
+@app.get("/web/index.html", include_in_schema=False)
+def redirect_legacy_index():
+    return RedirectResponse(url="/panel", status_code=301)
+
+
 app.mount("/web", StaticFiles(directory=str(WEB_DIR)), name="web")
 
 scheduler = AsyncIOScheduler(timezone="UTC")
-
-@app.get("/")
-def read_root(): return RedirectResponse(url="/web/login.html")
 
 def seed_database(db: Session):
     """

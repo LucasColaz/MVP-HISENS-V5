@@ -10,7 +10,7 @@ document.addEventListener("DOMContentLoaded", () => {
     
     const token = localStorage.getItem("hiSens_token");
     if (!token) {
-        window.location.href = 'login.html';
+        window.location.href = '/';
         return;
     }
     passwordInput.addEventListener("input", () => {
@@ -48,7 +48,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (response.status === 401) {
                 localStorage.removeItem("hiSens_token");
                 localStorage.removeItem("hiSens_rol");
-                window.location.href = 'login.html';
+                window.location.href = '/';
                 return;
             }
             const data = (response.headers.get('Content-Type') || '').includes('application/json')
@@ -61,7 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 errorMsg.classList.remove("hidden");
                 return;
             }
-            window.location.href = 'index.html';
+            window.location.href = '/panel';
         } catch (error) {
             errorMsg.textContent = response ? "Error del servidor. Intente nuevamente."
                 : "No se pudo conectar con el servidor.";

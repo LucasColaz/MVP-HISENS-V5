@@ -19,7 +19,7 @@ window.globalLogout = function() {
   validatedRole = null;
   localStorage.removeItem("hiSens_token");
   localStorage.removeItem("hiSens_rol");
-  window.location.href = 'login.html';
+  window.location.href = '/';
 };
 
 window.fetchWithToken = async function(url, options = {}) {
@@ -110,7 +110,7 @@ function setupProfileLink() {
   const profileLinks = document.querySelectorAll('.header-user a');
   profileLinks.forEach(link => {
     if (link.textContent.trim() === "Configurar Usuario") {
-       link.href = "perfil.html";
+       link.href = "/web/perfil.html";
     }
   });
 }
@@ -180,7 +180,7 @@ async function bootstrapAuth() {
       validatedRole = user.rol;
       localStorage.setItem("hiSens_rol", validatedRole);
       if (!checkPagePermission()) {
-        window.location.href = 'index.html';
+        window.location.href = '/panel';
         return false;
       }
       setupGlobalLogout();

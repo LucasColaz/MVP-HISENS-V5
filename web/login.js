@@ -36,7 +36,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             localStorage.setItem("hiSens_token", data.access_token);
             localStorage.setItem("hiSens_rol", data.rol);
-            window.location.href = data.must_reset === true ? 'reset-password.html' : 'index.html';
+            window.location.href = data.must_reset === true ? '/web/reset-password.html' : '/panel';
         } catch (error) {
             errorMsg.textContent = response ? "Error del servidor. Intente nuevamente."
                 : "No se pudo conectar con el servidor.";
