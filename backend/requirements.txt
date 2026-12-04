@@ -10,3 +10,4 @@ fastapi-mail
 APScheduler
 alembic
 reportlab
+opentelemetry-api>=1.27.0
