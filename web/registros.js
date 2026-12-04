@@ -15,6 +15,7 @@ function tableMessage(tbody, message, columns = 4) {
   const row = document.createElement("tr");
   const cell = document.createElement("td");
   cell.colSpan = columns;
+  cell.style.textAlign = "center";
   cell.textContent = message;
   row.appendChild(cell);
   tbody.replaceChildren(row);
@@ -22,33 +23,96 @@ function tableMessage(tbody, message, columns = 4) {
 
 let currentTab = 'alarmas';
 
-document.addEventListener("DOMContentLoaded", () => {
+// Estado de la pestaña "Mediciones por Nodo"
+let nodesCache = [];
+let nodesLoaded = false;
+let selectedNodeId = "";
+let selectedSensorId = "";
+let medCurrentPage = 1;
+let medTotalPages = 0;
+let medRequestId = 0;
+let medChartInstance = null;
 
+document.addEventListener("DOMContentLoaded", () => {
     const today = new Date();
     const lastWeek = new Date();
     lastWeek.setDate(today.getDate() - 7);
-    
+
     document.getElementById("filter-date-to").valueAsDate = today;
     document.getElementById("filter-date-from").valueAsDate = lastWeek;
+    document.getElementById("med-date-to").valueAsDate = today;
+    document.getElementById("med-date-from").valueAsDate = lastWeek;
 
     document.querySelectorAll(".tab-btn").forEach(btn => {
         btn.addEventListener("click", (e) => {
-
+            const targetBtn = e.currentTarget;
             document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-            e.target.classList.add("active");
+            targetBtn.classList.add("active");
 
-            currentTab = e.target.dataset.tab;
-            updateUIForTab();
-            cargarRegistros();
+            currentTab = targetBtn.dataset.tab;
+            switchMainTab();
         });
     });
 
     document.getElementById("btn-search").addEventListener("click", cargarRegistros);
     document.getElementById("btn-export").addEventListener("click", exportarCSV);
 
+    document.getElementById("med-node-select").addEventListener("change", (e) => {
+        selectedNodeId = e.target.value;
+        medCurrentPage = 1;
+        renderNodeMetaAndSensors();
+        cargarMedicionesHistoricas();
+    });
+    document.getElementById("med-btn-search").addEventListener("click", () => {
+        medCurrentPage = 1;
+        cargarMedicionesHistoricas();
+    });
+    document.getElementById("med-status-filter").addEventListener("change", () => {
+        medCurrentPage = 1;
+        cargarMedicionesHistoricas();
+    });
+    document.getElementById("med-page-size").addEventListener("change", () => {
+        medCurrentPage = 1;
+        cargarMedicionesHistoricas();
+    });
+    document.getElementById("med-btn-prev").addEventListener("click", () => {
+        if (medCurrentPage > 1) {
+            medCurrentPage--;
+            cargarMedicionesHistoricas();
+        }
+    });
+    document.getElementById("med-btn-next").addEventListener("click", () => {
+        if (medCurrentPage < medTotalPages) {
+            medCurrentPage++;
+            cargarMedicionesHistoricas();
+        }
+    });
+    document.getElementById("med-btn-csv").addEventListener("click", () => exportarMediciones("csv"));
+    document.getElementById("med-btn-pdf").addEventListener("click", () => exportarMediciones("pdf"));
+
+    switchMainTab();
+});
+
+function switchMainTab() {
+    const logsSection = document.getElementById("logs-section");
+    const measurementsSection = document.getElementById("measurements-section");
+
+    if (currentTab === "mediciones") {
+        logsSection.classList.add("hidden");
+        measurementsSection.classList.remove("hidden");
+        if (!nodesLoaded) {
+            cargarNodosYSensores();
+        } else if (selectedNodeId && selectedSensorId) {
+            cargarMedicionesHistoricas();
+        }
+        return;
+    }
+
+    measurementsSection.classList.add("hidden");
+    logsSection.classList.remove("hidden");
     updateUIForTab();
     cargarRegistros();
-});
+}
 
 function updateUIForTab() {
     const label = document.getElementById("dynamic-filter-label");
@@ -144,6 +208,375 @@ async function exportarCSV() {
   } finally {
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
     btn.textContent = "Exportar CSV";
+    btn.disabled = false;
+  }
+}
+
+// ============================================================================
+// PESTAÑA "MEDICIONES POR NODO"
+// ============================================================================
+
+function showMedError(message) {
+  const banner = document.getElementById("med-error-banner");
+  if (!message) {
+    banner.textContent = "";
+    banner.classList.add("hidden");
+    return;
+  }
+  banner.textContent = message;
+  banner.classList.remove("hidden");
+}
+
+async function cargarNodosYSensores() {
+  showMedError("");
+  const select = document.getElementById("med-node-select");
+  try {
+    const res = await fetchWithToken("/api/nodos/all");
+    const data = await res.json().catch(() => null);
+    checkResponse(res, data);
+    if (!Array.isArray(data)) throw new Error("Respuesta inválida");
+
+    nodesCache = data;
+    nodesLoaded = true;
+    select.replaceChildren();
+
+    if (!nodesCache.length) {
+      select.add(new Option("Sin nodos registrados", ""));
+      selectedNodeId = "";
+      selectedSensorId = "";
+      renderNodeMetaAndSensors();
+      clearMeasurementsView("No hay nodos registrados.");
+      return;
+    }
+
+    nodesCache.forEach(node => {
+      const location = [node.area, node.direccion, node.piso].filter(Boolean).join(" - ");
+      const label = location ? `${node.id} — ${location}` : node.id;
+      select.add(new Option(label, node.id));
+    });
+
+    if (!selectedNodeId || !nodesCache.some(n => n.id === selectedNodeId)) {
+      selectedNodeId = nodesCache[0].id;
+    }
+    select.value = selectedNodeId;
+    medCurrentPage = 1;
+    renderNodeMetaAndSensors();
+    cargarMedicionesHistoricas();
+  } catch (error) {
+    select.replaceChildren(new Option("Error al cargar nodos", ""));
+    showMedError(error.userMessage || "No se pudieron cargar los nodos.");
+  }
+}
+
+function renderNodeMetaAndSensors() {
+  const metaContainer = document.getElementById("med-node-meta");
+  const sensorTabs = document.getElementById("med-sensor-tabs");
+  metaContainer.replaceChildren();
+  sensorTabs.replaceChildren();
+
+  const node = nodesCache.find(n => n.id === selectedNodeId);
+  if (!node) {
+    selectedSensorId = "";
+    return;
+  }
+
+  const location = [node.area, node.direccion, node.piso].filter(Boolean).join(" · ") || "Sin ubicación";
+  const badge = document.createElement("span");
+  badge.className = `status-badge ${node.estado === "ACTIVE" ? "status-ok" : node.estado === "PENDING" ? "status-warn" : "status-alarm"}`;
+  badge.textContent = node.estado || "DESCONOCIDO";
+
+  const locSpan = document.createElement("span");
+  locSpan.textContent = `📍 ${location}`;
+  metaContainer.append(locSpan, badge);
+
+  const sensors = Array.isArray(node.sensores) ? node.sensores : [];
+  if (!sensors.length) {
+    selectedSensorId = "";
+    const emptyMsg = document.createElement("span");
+    emptyMsg.style.color = "#64748b";
+    emptyMsg.textContent = "Este nodo aún no tiene sensores asociados.";
+    sensorTabs.appendChild(emptyMsg);
+    clearMeasurementsView("El nodo seleccionado no tiene sensores.");
+    return;
+  }
+
+  if (!selectedSensorId || !sensors.some(s => s.id === selectedSensorId)) {
+    selectedSensorId = sensors[0].id;
+  }
+
+  sensors.forEach((sensor, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `med-sensor-tab${sensor.id === selectedSensorId ? " active" : ""}`;
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", sensor.id === selectedSensorId ? "true" : "false");
+    const displayName = sensor.nombre_tarjeta || `Sensor ${idx + 1}`;
+    btn.textContent = `${displayName} (${sensor.id})`;
+    btn.addEventListener("click", () => {
+      selectedSensorId = sensor.id;
+      medCurrentPage = 1;
+      document.querySelectorAll(".med-sensor-tab").forEach(el => {
+        el.classList.remove("active");
+        el.setAttribute("aria-selected", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
+      cargarMedicionesHistoricas();
+    });
+    sensorTabs.appendChild(btn);
+  });
+}
+
+function buildMeasurementsParams(includePagination = true) {
+  const params = new URLSearchParams();
+  params.set("node_id", selectedNodeId);
+  params.set("sensor_id", selectedSensorId);
+  const startDate = document.getElementById("med-date-from").value;
+  const endDate = document.getElementById("med-date-to").value;
+  const statusVal = document.getElementById("med-status-filter").value;
+  if (startDate) params.set("start_date", startDate);
+  if (endDate) params.set("end_date", endDate);
+  if (statusVal && statusVal !== "Todos") params.set("status", statusVal);
+  if (includePagination) {
+    params.set("page", String(medCurrentPage));
+    params.set("page_size", document.getElementById("med-page-size").value || "25");
+  }
+  return params;
+}
+
+function clearMeasurementsView(message) {
+  tableMessage(document.getElementById("med-table-body"), message, 4);
+  updateSummaryCards(null);
+  updatePaginationUI(0, 0);
+  renderHistoryChart([]);
+}
+
+async function cargarMedicionesHistoricas() {
+  if (!selectedNodeId || !selectedSensorId) return;
+  showMedError("");
+  const requestId = ++medRequestId;
+  const tbody = document.getElementById("med-table-body");
+  tableMessage(tbody, "Cargando mediciones históricas...", 4);
+
+  try {
+    const params = buildMeasurementsParams(true);
+    const res = await fetchWithToken(`/api/records/history?${params}`);
+    const payload = await res.json().catch(() => null);
+    checkResponse(res, payload);
+    if (requestId !== medRequestId) return;
+
+    const items = Array.isArray(payload?.items) ? payload.items : [];
+    medTotalPages = Number(payload?.total_pages || 0);
+    medCurrentPage = Number(payload?.page || 1);
+
+    updateSummaryCards(payload?.summary || null);
+    renderMeasurementsTable(items);
+    updatePaginationUI(medCurrentPage, medTotalPages);
+    renderHistoryChart(Array.isArray(payload?.chart_points) ? payload.chart_points : []);
+  } catch (error) {
+    if (requestId !== medRequestId) return;
+    showMedError(error.userMessage || "No se pudo cargar el historial de mediciones.");
+    clearMeasurementsView("Error al cargar datos.");
+  }
+}
+
+function updateSummaryCards(summary) {
+  const fmt = (val) => (typeof val === "number" && Number.isFinite(val) ? `${val.toFixed(2)} °C` : "--");
+  document.getElementById("med-sum-min").textContent = fmt(summary?.min_temp);
+  document.getElementById("med-sum-max").textContent = fmt(summary?.max_temp);
+  document.getElementById("med-sum-avg").textContent = fmt(summary?.avg_temp);
+  document.getElementById("med-sum-total").textContent = String(summary?.total_records ?? 0);
+}
+
+function updatePaginationUI(page, totalPages) {
+  const info = document.getElementById("med-page-info");
+  const prevBtn = document.getElementById("med-btn-prev");
+  const nextBtn = document.getElementById("med-btn-next");
+  info.textContent = totalPages > 0 ? `Página ${page} de ${totalPages}` : "Sin resultados";
+  prevBtn.disabled = page <= 1;
+  nextBtn.disabled = totalPages === 0 || page >= totalPages;
+}
+
+function getStatusVisuals(status) {
+  if (status === "Normal") return { badgeClass: "status-ok", tempClass: "temp-normal" };
+  if (status === "Alerta Alta") return { badgeClass: "status-alarm", tempClass: "temp-high" };
+  if (status === "Alerta Baja") return { badgeClass: "status-warn", tempClass: "temp-low" };
+  return { badgeClass: "status-warn", tempClass: "temp-error" };
+}
+
+function formatRangeAndDeviation(rec) {
+  const hasMin = typeof rec.min_threshold === "number" && Number.isFinite(rec.min_threshold);
+  const hasMax = typeof rec.max_threshold === "number" && Number.isFinite(rec.max_threshold);
+  const rangeText = (hasMin || hasMax)
+    ? `${hasMin ? rec.min_threshold.toFixed(1) : "--"} °C a ${hasMax ? rec.max_threshold.toFixed(1) : "--"} °C`
+    : "Sin umbrales";
+
+  if (typeof rec.temperature !== "number" || !Number.isFinite(rec.temperature)) {
+    return `${rangeText} · Lectura inválida`;
+  }
+  if (hasMax && rec.temperature > rec.max_threshold) {
+    const diff = (rec.temperature - rec.max_threshold).toFixed(2);
+    return `${rangeText} (+${diff} °C sobre máx)`;
+  }
+  if (hasMin && rec.temperature < rec.min_threshold) {
+    const diff = (rec.min_threshold - rec.temperature).toFixed(2);
+    return `${rangeText} (-${diff} °C bajo mín)`;
+  }
+  return `${rangeText} · En rango`;
+}
+
+function renderMeasurementsTable(items) {
+  const tbody = document.getElementById("med-table-body");
+  tbody.replaceChildren();
+  if (!items.length) {
+    return tableMessage(tbody, "No hay mediciones registradas para este filtro.", 4);
+  }
+
+  items.forEach(rec => {
+    const row = document.createElement("tr");
+    const visuals = getStatusVisuals(rec.status);
+
+    const dateCell = document.createElement("td");
+    const dateObj = new Date(rec.recorded_at);
+    dateCell.textContent = Number.isFinite(dateObj.getTime()) ? dateObj.toLocaleString() : "--";
+
+    const tempCell = document.createElement("td");
+    tempCell.className = visuals.tempClass;
+    tempCell.textContent = typeof rec.temperature === "number" && Number.isFinite(rec.temperature)
+      ? `${rec.temperature.toFixed(2)} °C` : "--";
+
+    const statusCell = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = `status-badge ${visuals.badgeClass}`;
+    badge.textContent = rec.status || "Desconocido";
+    statusCell.appendChild(badge);
+
+    const rangeCell = document.createElement("td");
+    rangeCell.textContent = formatRangeAndDeviation(rec);
+
+    row.append(dateCell, tempCell, statusCell, rangeCell);
+    tbody.appendChild(row);
+  });
+}
+
+function renderHistoryChart(points) {
+  const canvas = document.getElementById("med-history-chart");
+  if (medChartInstance) {
+    medChartInstance.destroy();
+    medChartInstance = null;
+  }
+
+  const ctx = canvas.getContext("2d");
+  if (!points.length) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return;
+  }
+
+  const labels = [];
+  const temps = [];
+  const minLine = [];
+  const maxLine = [];
+
+  points.forEach(p => {
+    const dt = new Date(p.recorded_at);
+    labels.push(Number.isFinite(dt.getTime())
+      ? dt.toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+      : "");
+    temps.push(typeof p.temperature === "number" ? p.temperature : null);
+    minLine.push(typeof p.min_threshold === "number" ? p.min_threshold : null);
+    maxLine.push(typeof p.max_threshold === "number" ? p.max_threshold : null);
+  });
+
+  const datasets = [
+    {
+      label: "Temperatura (°C)",
+      data: temps,
+      borderColor: "#007bff",
+      backgroundColor: "rgba(0, 123, 255, 0.12)",
+      fill: true,
+      tension: 0.25,
+      spanGaps: false,
+      pointRadius: points.length > 40 ? 0 : 3,
+    },
+  ];
+
+  if (maxLine.some(v => v !== null)) {
+    datasets.push({
+      label: "Umbral Máx (°C)",
+      data: maxLine,
+      borderColor: "#dc3545",
+      borderDash: [6, 4],
+      borderWidth: 1.5,
+      pointRadius: 0,
+      fill: false,
+    });
+  }
+
+  if (minLine.some(v => v !== null)) {
+    datasets.push({
+      label: "Umbral Mín (°C)",
+      data: minLine,
+      borderColor: "#f59e0b",
+      borderDash: [6, 4],
+      borderWidth: 1.5,
+      pointRadius: 0,
+      fill: false,
+    });
+  }
+
+  medChartInstance = new Chart(ctx, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { position: "top" } },
+      scales: {
+        x: { ticks: { maxTicksLimit: 8 } },
+        y: { title: { display: true, text: "°C" } },
+      },
+    },
+  });
+}
+
+async function exportarMediciones(format) {
+  if (!selectedNodeId || !selectedSensorId) {
+    showMedError("Seleccione un nodo y un sensor antes de exportar.");
+    return;
+  }
+  const btnId = format === "pdf" ? "med-btn-pdf" : "med-btn-csv";
+  const btn = document.getElementById(btnId);
+  if (btn.disabled) return;
+
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Generando...";
+  showMedError("");
+
+  let downloadUrl;
+  try {
+    const params = buildMeasurementsParams(false);
+    const res = await fetchWithToken(`/api/records/export/${format}?${params}`);
+    if (!res.ok) {
+      const errData = (res.headers.get("Content-Type") || "").includes("application/json")
+        ? await res.json().catch(() => null) : null;
+      checkResponse(res, errData);
+    }
+    const blob = await res.blob();
+    downloadUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    const ext = format === "pdf" ? "pdf" : "csv";
+    link.download = `historial_${selectedNodeId}_${selectedSensorId}_${new Date().toISOString().slice(0, 10)}.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } catch (error) {
+    showMedError(error.userMessage || `No se pudo descargar el reporte ${format.toUpperCase()}.`);
+  } finally {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    btn.textContent = originalText;
     btn.disabled = false;
   }
 }

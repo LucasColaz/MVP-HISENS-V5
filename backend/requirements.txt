@@ -9,3 +9,4 @@ python-multipart
 fastapi-mail
 APScheduler
 alembic
+reportlab

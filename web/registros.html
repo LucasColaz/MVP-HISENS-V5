@@ -4,22 +4,164 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HI-SENS – Registros</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <link rel="stylesheet" href="/web/styles.css" />
   <style>
     /* Estilos específicos para la barra de filtros y pestañas */
-    .tabs { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; border-bottom: 2px solid #eee; padding-bottom: 10px; }
     .tab-btn { background: none; border: none; padding: 10px 20px; cursor: pointer; font-weight: bold; color: #666; border-radius: 5px 5px 0 0; }
     .tab-btn.active { background-color: #e3f2fd; color: #007bff; border-bottom: 3px solid #007bff; }
     .tab-btn:hover { background-color: #f8f9fa; }
-    
+
     .filters-bar { display: flex; flex-wrap: wrap; gap: 15px; align-items: end; background: #fff; padding: 15px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); margin-bottom: 20px; }
     .filter-group { display: flex; flex-direction: column; gap: 5px; }
     .filter-group label { font-size: 0.85rem; font-weight: bold; color: #555; }
-    
+
     /* Colores para tipos de eventos */
     .badge-alarma { background: #ffebee; color: #c62828; padding: 3px 8px; border-radius: 12px; font-size: 0.8em; font-weight: bold; }
     .badge-audit { background: #e3f2fd; color: #1565c0; padding: 3px 8px; border-radius: 12px; font-size: 0.8em; }
     .badge-conn { background: #e8f5e9; color: #2e7d32; padding: 3px 8px; border-radius: 12px; font-size: 0.8em; }
+
+    /* --- Mediciones históricas por Nodo / Sensor --- */
+    .med-node-card {
+      background: #f8fafc;
+      border: 1px solid #dbe4ee;
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 20px;
+    }
+    .med-node-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 15px;
+      margin-bottom: 14px;
+    }
+    .med-node-selector {
+      min-width: 280px;
+      flex: 1 1 320px;
+    }
+    .med-node-selector label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: #495057;
+      margin-bottom: 5px;
+    }
+    .med-node-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      font-size: 0.9rem;
+      color: #334155;
+    }
+    .med-sensor-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 14px;
+    }
+    .med-sensor-tab {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .med-sensor-tab:hover { border-color: #007bff; color: #007bff; }
+    .med-sensor-tab.active {
+      background: #007bff;
+      border-color: #007bff;
+      color: #ffffff;
+    }
+
+    .med-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: flex-end;
+      background: #ffffff;
+      border: 1px solid #e1e4e8;
+      border-radius: 8px;
+      padding: 15px;
+      margin-bottom: 18px;
+    }
+    .med-toolbar .filter-group { flex: 1 1 150px; }
+    .med-toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-left: auto;
+    }
+    .med-toolbar-actions .btn { width: auto; padding: 9px 14px; font-size: 0.92rem; }
+    .btn-csv { background-color: #28a745; border-color: #28a745; color: #fff; }
+    .btn-csv:hover { background-color: #218838; }
+    .btn-pdf { background-color: #dc3545; border-color: #dc3545; color: #fff; }
+    .btn-pdf:hover { background-color: #c82333; }
+
+    .med-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(140px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .med-summary-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+    }
+    .med-summary-label { font-size: 0.8rem; color: #64748b; font-weight: 600; text-transform: uppercase; }
+    .med-summary-value { font-size: 1.35rem; font-weight: 700; color: #0f172a; margin-top: 4px; }
+
+    .med-split-layout {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .med-panel {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 15px;
+      min-width: 0;
+    }
+    .med-panel h3 { margin: 0 0 12px 0; font-size: 1.05rem; color: #1e293b; }
+    .med-table-wrap { overflow-x: auto; }
+    .med-table-wrap .styled-table { margin: 0; min-width: 520px; }
+
+    .temp-normal { color: #155724; font-weight: 700; }
+    .temp-high { color: #c62828; font-weight: 700; }
+    .temp-low { color: #b45309; font-weight: 700; }
+    .temp-error { color: #64748b; font-weight: 700; }
+
+    .med-pagination {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+      font-size: 0.9rem;
+      color: #475569;
+    }
+    .med-pagination-controls { display: flex; align-items: center; gap: 8px; }
+    .med-pagination-controls .btn { width: auto; padding: 6px 12px; font-size: 0.88rem; }
+    .med-chart-box { position: relative; height: 380px; width: 100%; }
+    .med-error-msg { color: #b91c1c; background: #fee2e2; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; }
+
+    @media (max-width: 1024px) {
+      .med-split-layout { grid-template-columns: 1fr; }
+      .med-summary-grid { grid-template-columns: repeat(2, minmax(130px, 1fr)); }
+    }
   </style>
 </head>
 <body>
@@ -50,37 +192,147 @@
         <button class="tab-btn" data-tab="auditoria">👮 Auditoría (Cambios)</button>
         <button class="tab-btn" data-tab="conexiones">📡 Conexiones</button>
         <button class="tab-btn" data-tab="accesos">🔑 Accesos (Login)</button>
+        <button class="tab-btn" data-tab="mediciones">🌡️ Mediciones por Nodo</button>
       </div>
 
-      <div class="filters-bar">
-        <div class="filter-group">
-            <label>Desde:</label>
-            <input type="date" id="filter-date-from" class="styled-input">
-        </div>
-        <div class="filter-group">
-            <label>Hasta:</label>
-            <input type="date" id="filter-date-to" class="styled-input">
-        </div>
-        
-        <div class="filter-group" id="dynamic-filter-group">
-            <label id="dynamic-filter-label">ID Sensor:</label>
-            <input type="text" id="filter-dynamic" class="styled-input" placeholder="Opcional...">
+      <div id="logs-section">
+        <div class="filters-bar">
+          <div class="filter-group">
+              <label>Desde:</label>
+              <input type="date" id="filter-date-from" class="styled-input">
+          </div>
+          <div class="filter-group">
+              <label>Hasta:</label>
+              <input type="date" id="filter-date-to" class="styled-input">
+          </div>
+          
+          <div class="filter-group" id="dynamic-filter-group">
+              <label id="dynamic-filter-label">ID Sensor:</label>
+              <input type="text" id="filter-dynamic" class="styled-input" placeholder="Opcional...">
+          </div>
+
+          <button class="btn btn-primary" id="btn-search">🔍 Buscar</button>
+          <button class="btn btn-secondary" id="btn-export" style="background-color: #28a745; color: white;">Exportar CSV</button>
         </div>
 
-        <button class="btn btn-primary" id="btn-search">🔍 Buscar</button>
-        <button class="btn btn-secondary" id="btn-export" style="background-color: #28a745; color: white;">Exportar CSV</button>
+        <div class="table-container">
+          <table class="styled-table" id="logs-table">
+            <thead>
+              <tr id="table-headers">
+                </tr>
+            </thead>
+            <tbody id="table-body" aria-live="polite">
+               <tr><td colspan="4" style="text-align:center">Selecciona filtros y busca...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      <div class="table-container">
-        <table class="styled-table" id="logs-table">
-          <thead>
-            <tr id="table-headers">
-              </tr>
-          </thead>
-          <tbody id="table-body" aria-live="polite">
-             <tr><td colspan="4" style="text-align:center">Selecciona filtros y busca...</td></tr>
-          </tbody>
-        </table>
+      <div id="measurements-section" class="hidden">
+        <div id="med-error-banner" class="med-error-msg hidden" role="alert"></div>
+
+        <div class="med-node-card">
+          <div class="med-node-header">
+            <div class="med-node-selector">
+              <label for="med-node-select">Nodo registrado</label>
+              <select id="med-node-select" class="styled-select">
+                <option value="">Cargando nodos...</option>
+              </select>
+            </div>
+            <div class="med-node-meta" id="med-node-meta"></div>
+          </div>
+
+          <div class="med-sensor-tabs" id="med-sensor-tabs" role="tablist" aria-label="Sensores del nodo"></div>
+        </div>
+
+        <div class="med-toolbar">
+          <div class="filter-group">
+            <label for="med-date-from">Desde</label>
+            <input type="date" id="med-date-from" class="styled-input">
+          </div>
+          <div class="filter-group">
+            <label for="med-date-to">Hasta</label>
+            <input type="date" id="med-date-to" class="styled-input">
+          </div>
+          <div class="filter-group">
+            <label for="med-status-filter">Estado</label>
+            <select id="med-status-filter" class="styled-select">
+              <option value="Todos">Todos</option>
+              <option value="Normal">Normal</option>
+              <option value="Alerta">Alerta</option>
+              <option value="Alerta Alta">Alerta Alta</option>
+              <option value="Alerta Baja">Alerta Baja</option>
+              <option value="Error Sensor">Error Sensor</option>
+            </select>
+          </div>
+          <div class="filter-group" style="max-width: 120px;">
+            <label for="med-page-size">Por página</label>
+            <select id="med-page-size" class="styled-select">
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
+          <div class="med-toolbar-actions">
+            <button type="button" class="btn btn-primary" id="med-btn-search">🔍 Filtrar</button>
+            <button type="button" class="btn btn-csv" id="med-btn-csv">Exportar CSV</button>
+            <button type="button" class="btn btn-pdf" id="med-btn-pdf">Exportar PDF</button>
+          </div>
+        </div>
+
+        <div class="med-summary-grid">
+          <div class="med-summary-card">
+            <div class="med-summary-label">Mínima</div>
+            <div class="med-summary-value" id="med-sum-min">--</div>
+          </div>
+          <div class="med-summary-card">
+            <div class="med-summary-label">Máxima</div>
+            <div class="med-summary-value" id="med-sum-max">--</div>
+          </div>
+          <div class="med-summary-card">
+            <div class="med-summary-label">Promedio</div>
+            <div class="med-summary-value" id="med-sum-avg">--</div>
+          </div>
+          <div class="med-summary-card">
+            <div class="med-summary-label">Total de registros</div>
+            <div class="med-summary-value" id="med-sum-total">0</div>
+          </div>
+        </div>
+
+        <div class="med-split-layout">
+          <div class="med-panel">
+            <h3>Registro Histórico de Mediciones</h3>
+            <div class="med-table-wrap">
+              <table class="styled-table">
+                <thead>
+                  <tr>
+                    <th>Fecha y Hora</th>
+                    <th>Temperatura (°C)</th>
+                    <th>Estado</th>
+                    <th>Rango / Desviación</th>
+                  </tr>
+                </thead>
+                <tbody id="med-table-body" aria-live="polite">
+                  <tr><td colspan="4" style="text-align:center;">Seleccione un nodo y sensor...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="med-pagination">
+              <span id="med-page-info">Página 0 de 0</span>
+              <div class="med-pagination-controls">
+                <button type="button" class="btn btn-secondary" id="med-btn-prev" disabled>Anterior</button>
+                <button type="button" class="btn btn-secondary" id="med-btn-next" disabled>Siguiente</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="med-panel">
+            <h3>Tendencia Histórica</h3>
+            <div class="med-chart-box">
+              <canvas id="med-history-chart"></canvas>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </main>

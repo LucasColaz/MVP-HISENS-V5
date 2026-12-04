@@ -5,8 +5,8 @@ import secrets
 import logging
 import math
 from html import escape
-from fastapi import FastAPI, HTTPException, Depends, status, Request, Header, BackgroundTasks
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, Boolean, ForeignKey, text, DateTime, func, PrimaryKeyConstraint, UniqueConstraint, CheckConstraint, inspect
+from fastapi import FastAPI, HTTPException, Depends, status, Request, Header, BackgroundTasks, Query
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, Boolean, ForeignKey, text, DateTime, func, PrimaryKeyConstraint, UniqueConstraint, CheckConstraint, Index, desc, inspect
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Session, joinedload
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
@@ -29,6 +29,11 @@ import io
 # --- LIBRERÍAS NUEVAS (Email y Scheduler) ---
 from fastapi_mail import FastMail, MessageSchema, ConnectionConfig, MessageType
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 logger = logging.getLogger(__name__)
 
 # --- 1. Configuración de Base de Datos ---
@@ -116,6 +121,21 @@ class Lectura(Base):
     __table_args__ = (
         PrimaryKeyConstraint('id', 'ts'),
         UniqueConstraint("id_nodo", "sequence", "id_sensor", name="uq_lectura_seq_sensor"),
+    )
+
+
+class HistoricalMeasurement(Base):
+    __tablename__ = "mediciones_historicas"
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    node_id = Column(String, ForeignKey("nodos.id"), nullable=False)
+    sensor_id = Column(String, ForeignKey("sensores.id"), nullable=False)
+    temperature = Column(Float, nullable=True)
+    status = Column(String, nullable=False)
+    min_threshold = Column(Float, nullable=True)
+    max_threshold = Column(Float, nullable=True)
+    recorded_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    __table_args__ = (
+        Index("ix_mediciones_hist_node_sensor_recorded_at", "node_id", "sensor_id", desc("recorded_at")),
     )
 
 class Suscripcion(Base):
@@ -349,6 +369,42 @@ class LecturaHistorial(BaseModel):
     status: str
     measured_at: datetime.datetime | None
     class Config: from_attributes = True
+
+
+class HistoricalRecordOut(BaseModel):
+    id: int
+    node_id: str
+    sensor_id: str
+    temperature: float | None
+    status: str
+    min_threshold: float | None
+    max_threshold: float | None
+    recorded_at: datetime.datetime
+    class Config: from_attributes = True
+
+
+class HistoricalSummaryOut(BaseModel):
+    min_temp: float | None
+    max_temp: float | None
+    avg_temp: float | None
+    total_records: int
+
+
+class HistoricalChartPointOut(BaseModel):
+    recorded_at: datetime.datetime
+    temperature: float | None
+    min_threshold: float | None
+    max_threshold: float | None
+    status: str
+
+
+class HistoricalRecordsResponse(BaseModel):
+    items: List[HistoricalRecordOut]
+    page: int
+    page_size: int
+    total_pages: int
+    summary: HistoricalSummaryOut
+    chart_points: List[HistoricalChartPointOut] = Field(default_factory=list)
 
 class EventoLog(BaseModel):
     ts: datetime.datetime
@@ -1381,14 +1437,31 @@ async def ingest(
                     value = None
                     if reading.status == "OK":
                         value = reading.value + (sensor.calibration_offset or 0)
+                        if sensor.limite_alto is not None and value > sensor.limite_alto:
+                            hist_status = "Alerta Alta"
+                        elif sensor.limite_bajo is not None and value < sensor.limite_bajo:
+                            hist_status = "Alerta Baja"
+                        else:
+                            hist_status = "Normal"
                         for event_type, message in evaluate_alarm(sensor, value, event_time):
                             db.add(Evento(tipo_evento=event_type, id_sensor=sensor_id, ts=event_time, detalle=message))
                             notifications.append((sensor.nombre_tarjeta, event_type, message))
-                    elif (sensor.alarm_state or "NORMAL").startswith("PENDING_"):
-                        sensor.alarm_state = "NORMAL"
-                        sensor.alarm_pending_since = None
+                    else:
+                        hist_status = "Error Sensor"
+                        if (sensor.alarm_state or "NORMAL").startswith("PENDING_"):
+                            sensor.alarm_state = "NORMAL"
+                            sensor.alarm_pending_since = None
                     db.add(Lectura(id_nodo=device_id, sequence=sample.sequence, sample_id=acquisition.id,
                                    id_sensor=sensor_id, valor=value, measured_at=measured_at, status=reading.status))
+                    db.add(HistoricalMeasurement(
+                        node_id=device_id,
+                        sensor_id=sensor_id,
+                        temperature=value,
+                        status=hist_status,
+                        min_threshold=sensor.limite_bajo,
+                        max_threshold=sensor.limite_alto,
+                        recorded_at=event_time,
+                    ))
                 # Hace visibles las lecturas anteriores del mismo batch (autoflush=False).
                 db.flush()
                 ack.accepted_sequences.append(sample.sequence)
@@ -1495,4 +1568,335 @@ def reset_password_with_token(r: RecoveryReset, db: Session = Depends(get_db)):
     db.commit()
     
     return {"message": "Contraseña actualizada correctamente."}
+
+
+def _sanitize_filename_part(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("_") or "datos"
+
+
+def _verify_node_sensor_access(db: Session, u: User, node_id: str, sensor_id: str) -> tuple[Nodo, Sensor]:
+    nodo = db.query(Nodo).filter(Nodo.id == node_id).first()
+    if not nodo:
+        raise HTTPException(404, "Nodo no encontrado")
+    if u.rol != "Admin" and nodo.area not in [s.area for s in u.suscripciones]:
+        raise HTTPException(403, "Permisos insuficientes")
+    sensor = db.query(Sensor).filter(Sensor.id == sensor_id, Sensor.id_nodo == node_id).first()
+    if not sensor:
+        raise HTTPException(404, "Sensor no encontrado para el nodo especificado")
+    return nodo, sensor
+
+
+def _parse_history_date(raw: Optional[str], is_end: bool) -> tuple[Optional[datetime.datetime], bool]:
+    """Devuelve (datetime_utc, es_solo_fecha) para filtrar rangos inclusivos."""
+    if not raw or not raw.strip():
+        return None, False
+    cleaned = raw.strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+            parsed_date = datetime.date.fromisoformat(cleaned)
+            dt = datetime.datetime.combine(parsed_date, datetime.time.min, tzinfo=datetime.timezone.utc)
+            if is_end:
+                dt += timedelta(days=1)
+            return dt, True
+        return utc_time(datetime.datetime.fromisoformat(cleaned)), False
+    except ValueError as exc:
+        raise HTTPException(400, "Formato de fecha inválido. Use YYYY-MM-DD o ISO-8601.") from exc
+
+
+def _build_history_query(
+    db: Session,
+    node_id: str,
+    sensor_id: str,
+    start_date: Optional[str],
+    end_date: Optional[str],
+    status_filter: Optional[str],
+):
+    query = db.query(HistoricalMeasurement).filter(
+        HistoricalMeasurement.node_id == node_id,
+        HistoricalMeasurement.sensor_id == sensor_id,
+    )
+    start_dt, _ = _parse_history_date(start_date, is_end=False)
+    end_dt, end_is_date_only = _parse_history_date(end_date, is_end=True)
+    if start_dt is not None:
+        query = query.filter(HistoricalMeasurement.recorded_at >= start_dt)
+    if end_dt is not None:
+        if end_is_date_only:
+            query = query.filter(HistoricalMeasurement.recorded_at < end_dt)
+        else:
+            query = query.filter(HistoricalMeasurement.recorded_at <= end_dt)
+    normalized_status = (status_filter or "").strip()
+    if normalized_status and normalized_status.lower() != "todos":
+        if normalized_status.lower() == "alerta":
+            query = query.filter(HistoricalMeasurement.status.in_(["Alerta Alta", "Alerta Baja"]))
+        else:
+            query = query.filter(HistoricalMeasurement.status == normalized_status)
+    return query
+
+
+def _compute_history_summary(query) -> HistoricalSummaryOut:
+    min_t, max_t, avg_t, total = query.with_entities(
+        func.min(HistoricalMeasurement.temperature),
+        func.max(HistoricalMeasurement.temperature),
+        func.avg(HistoricalMeasurement.temperature),
+        func.count(HistoricalMeasurement.id),
+    ).one()
+    return HistoricalSummaryOut(
+        min_temp=round(float(min_t), 2) if min_t is not None else None,
+        max_temp=round(float(max_t), 2) if max_t is not None else None,
+        avg_temp=round(float(avg_t), 2) if avg_t is not None else None,
+        total_records=int(total or 0),
+    )
+
+
+def _format_recorded_at(dt: Optional[datetime.datetime]) -> str:
+    if dt is None:
+        return ""
+    dt_utc = utc_time(dt)
+    return dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _format_num(value: Optional[float]) -> str:
+    return f"{value:.2f}" if value is not None else "--"
+
+
+@app.get("/api/records/history", response_model=HistoricalRecordsResponse)
+def get_records_history(
+    u: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db),
+    node_id: str = Query(..., min_length=1),
+    sensor_id: str = Query(..., min_length=1),
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=500),
+):
+    _verify_node_sensor_access(db, u, node_id, sensor_id)
+    base_query = _build_history_query(db, node_id, sensor_id, start_date, end_date, status)
+    summary = _compute_history_summary(base_query)
+    total_pages = math.ceil(summary.total_records / page_size) if summary.total_records > 0 else 0
+    items = (
+        base_query.order_by(HistoricalMeasurement.recorded_at.desc(), HistoricalMeasurement.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    chart_points: list[HistoricalChartPointOut] = []
+    if summary.total_records > 0:
+        max_chart_points = 1000
+        step = max(1, math.ceil(summary.total_records / max_chart_points))
+        chrono_query = base_query.with_entities(
+            HistoricalMeasurement.recorded_at,
+            HistoricalMeasurement.temperature,
+            HistoricalMeasurement.min_threshold,
+            HistoricalMeasurement.max_threshold,
+            HistoricalMeasurement.status,
+        ).order_by(HistoricalMeasurement.recorded_at.asc(), HistoricalMeasurement.id.asc())
+        last_row = None
+        last_included_idx = -1
+        for idx, row in enumerate(chrono_query.yield_per(2000)):
+            last_row = row
+            if idx % step == 0:
+                last_included_idx = idx
+                chart_points.append(HistoricalChartPointOut(
+                    recorded_at=row[0],
+                    temperature=row[1],
+                    min_threshold=row[2],
+                    max_threshold=row[3],
+                    status=row[4],
+                ))
+        if last_row is not None and last_included_idx != summary.total_records - 1:
+            chart_points.append(HistoricalChartPointOut(
+                recorded_at=last_row[0],
+                temperature=last_row[1],
+                min_threshold=last_row[2],
+                max_threshold=last_row[3],
+                status=last_row[4],
+            ))
+
+    return HistoricalRecordsResponse(
+        items=items,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        summary=summary,
+        chart_points=chart_points,
+    )
+
+
+@app.get("/api/records/export/csv")
+def export_records_csv(
+    u: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db),
+    node_id: str = Query(..., min_length=1),
+    sensor_id: str = Query(..., min_length=1),
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = None,
+):
+    _, sensor = _verify_node_sensor_access(db, u, node_id, sensor_id)
+    base_query = _build_history_query(db, node_id, sensor_id, start_date, end_date, status)
+    sensor_label = f"{sensor.nombre_tarjeta} ({sensor.id})" if sensor.nombre_tarjeta else sensor.id
+
+    def csv_stream():
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        buffer.write("\ufeff")
+        writer.writerow([
+            "Fecha y Hora",
+            "Nodo",
+            "Sensor",
+            "Temperatura (°C)",
+            "Estado",
+            "Umbral Min (°C)",
+            "Umbral Max (°C)",
+        ])
+        yield buffer.getvalue().encode("utf-8")
+        buffer.seek(0)
+        buffer.truncate(0)
+
+        ordered = base_query.order_by(HistoricalMeasurement.recorded_at.desc(), HistoricalMeasurement.id.desc())
+        for idx, rec in enumerate(ordered.yield_per(1000), start=1):
+            writer.writerow([
+                _format_recorded_at(rec.recorded_at),
+                rec.node_id,
+                sensor_label,
+                f"{rec.temperature:.2f}" if rec.temperature is not None else "",
+                rec.status,
+                f"{rec.min_threshold:.2f}" if rec.min_threshold is not None else "",
+                f"{rec.max_threshold:.2f}" if rec.max_threshold is not None else "",
+            ])
+            if idx % 500 == 0:
+                yield buffer.getvalue().encode("utf-8")
+                buffer.seek(0)
+                buffer.truncate(0)
+        leftover = buffer.getvalue()
+        if leftover:
+            yield leftover.encode("utf-8")
+
+    filename = f"historial_{_sanitize_filename_part(node_id)}_{_sanitize_filename_part(sensor_id)}.csv"
+    return StreamingResponse(
+        csv_stream(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/records/export/pdf")
+def export_records_pdf(
+    u: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db),
+    node_id: str = Query(..., min_length=1),
+    sensor_id: str = Query(..., min_length=1),
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = None,
+):
+    nodo, sensor = _verify_node_sensor_access(db, u, node_id, sensor_id)
+    base_query = _build_history_query(db, node_id, sensor_id, start_date, end_date, status)
+    summary = _compute_history_summary(base_query)
+
+    pdf_buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        pdf_buffer,
+        pagesize=A4,
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=14 * mm,
+        bottomMargin=14 * mm,
+        title=f"HI-SENS Reporte {node_id} - {sensor_id}",
+    )
+    styles = getSampleStyleSheet()
+    elements = []
+
+    elements.append(Paragraph("<b>HI-SENS — Reporte Técnico de Mediciones Históricas</b>", styles["Title"]))
+    elements.append(Spacer(1, 4 * mm))
+
+    ubicacion = " - ".join(part for part in (nodo.area, nodo.direccion, nodo.piso) if part) or "Sin ubicación"
+    rango_texto = f"{start_date or 'Inicio'} hasta {end_date or 'Actualidad'}"
+    estado_texto = status if status and status.lower() != "todos" else "Todos"
+    generado_texto = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    meta_rows = [
+        ["Nodo:", f"{nodo.id} ({ubicacion})", "Sensor:", f"{sensor.nombre_tarjeta or sensor.id} [{sensor.id}]"],
+        ["Tipo / Unidad:", f"{sensor.tipo} ({sensor.unidad or '°C'})", "Estado filtro:", estado_texto],
+        ["Rango de fechas:", rango_texto, "Generado:", generado_texto],
+    ]
+    meta_table = Table(meta_rows, colWidths=[30 * mm, 64 * mm, 26 * mm, 62 * mm])
+    meta_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#eef4fb")),
+        ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#eef4fb")),
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cfd8e3")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(meta_table)
+    elements.append(Spacer(1, 5 * mm))
+
+    summary_rows = [
+        ["Mínima (°C)", "Máxima (°C)", "Promedio (°C)", "Total de lecturas"],
+        [
+            _format_num(summary.min_temp),
+            _format_num(summary.max_temp),
+            _format_num(summary.avg_temp),
+            str(summary.total_records),
+        ],
+    ]
+    summary_table = Table(summary_rows, colWidths=[45.5 * mm] * 4)
+    summary_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0056b3")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cfd8e3")),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    elements.append(summary_table)
+    elements.append(Spacer(1, 6 * mm))
+
+    data_rows = [["Fecha y Hora", "Temperatura (°C)", "Estado", "Umbral Mín (°C)", "Umbral Máx (°C)"]]
+    ordered = base_query.order_by(HistoricalMeasurement.recorded_at.desc(), HistoricalMeasurement.id.desc())
+    for rec in ordered.yield_per(1000):
+        data_rows.append([
+            _format_recorded_at(rec.recorded_at),
+            _format_num(rec.temperature),
+            rec.status,
+            _format_num(rec.min_threshold),
+            _format_num(rec.max_threshold),
+        ])
+
+    if len(data_rows) == 1:
+        data_rows.append(["Sin mediciones registradas para los filtros seleccionados.", "", "", "", ""])
+
+    readings_table = Table(data_rows, colWidths=[48 * mm, 32 * mm, 38 * mm, 32 * mm, 32 * mm], repeatRows=1)
+    readings_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#007bff")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("ALIGN", (1, 1), (1, -1), "RIGHT"),
+        ("ALIGN", (3, 1), (4, -1), "RIGHT"),
+        ("ALIGN", (2, 0), (2, -1), "CENTER"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8f9fa")]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#dee2e6")),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(readings_table)
+
+    doc.build(elements)
+    pdf_buffer.seek(0)
+    filename = f"reporte_{_sanitize_filename_part(node_id)}_{_sanitize_filename_part(sensor_id)}.pdf"
+    return StreamingResponse(
+        pdf_buffer,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
