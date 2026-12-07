@@ -2246,9 +2246,9 @@ def _extract_last_reading_from_batch(data: TelemetryBatchRequest) -> tuple[Any, 
 async def ingest(
     data: TelemetryBatchRequest,
     bg: BackgroundTasks,
+    request: Request,
     device: Nodo | None = Depends(get_telemetry_device_or_pending),
     db: Session = Depends(get_db),
-    request: Request | None = None,
 ):
     if device is None:
         try:
@@ -2418,7 +2418,7 @@ async def ingest_flexible_telemetry(
         device = get_current_device(credentials, db)
         if isinstance(body.get("samples"), list) and body.get("samples"):
             batch = TelemetryBatchRequest.model_validate(body)
-            return await ingest(batch, bg, device, db, request)
+            return await ingest(data=batch, bg=bg, request=request, device=device, db=db)
         # Payload simple autenticado {temperature, sensor_id, ...}
         temp_val = body.get("temperature") if body.get("temperature") is not None else body.get("value")
         if temp_val is None or not isinstance(temp_val, (int, float)) or not math.isfinite(temp_val):

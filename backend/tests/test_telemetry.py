@@ -135,7 +135,7 @@ def test_semantic_errors(client, db, invalid, reason):
 
 def test_nonfinite_rejected_per_sample(db):
     request = api.TelemetryBatchRequest(firmware="0.2.0", samples=[sample(1, float("inf")), sample(2)])
-    ack = asyncio.run(api.ingest(request, BackgroundTasks(), db.get(api.Nodo, "device"), db))
+    ack = asyncio.run(api.ingest(request, BackgroundTasks(), SimpleNamespace(headers={}, client=None), db.get(api.Nodo, "device"), db))
     assert ack.rejected_sequences[0].reason == "INVALID_VALUE"
     assert ack.accepted_sequences == [2]
 
