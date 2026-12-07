@@ -1,16 +1,17 @@
 # [backend/main.py] - Versión Completa con Emails + Limpieza Automática + Fixes Usuarios
 
+import json
 import jwt
 import secrets
 import logging
 import math
 from html import escape
-from fastapi import FastAPI, HTTPException, Depends, status, Request, Header, BackgroundTasks, Query
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, Boolean, ForeignKey, text, DateTime, func, PrimaryKeyConstraint, UniqueConstraint, CheckConstraint, Index, desc, inspect
+from fastapi import FastAPI, HTTPException, Depends, status, Request, Header, BackgroundTasks, Query, Body
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, Boolean, ForeignKey, text, DateTime, Text, func, PrimaryKeyConstraint, UniqueConstraint, CheckConstraint, Index, desc, inspect, or_
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Session, joinedload
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError 
-from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
-from typing import List, Optional, Annotated, Literal
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator, AliasChoices
+from typing import List, Optional, Annotated, Literal, Any
 import datetime
 from datetime import timedelta
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm, HTTPBearer, HTTPAuthorizationCredentials
@@ -21,7 +22,7 @@ from pwdlib.hashers.argon2 import Argon2Hasher
 from pwdlib.hashers.bcrypt import BcryptHasher
 import re 
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, JSONResponse
 import os
 from pathlib import Path
 import csv
@@ -57,12 +58,19 @@ device_bearer = HTTPBearer(auto_error=False)
 # --- 3. Modelos de Datos (Tablas) ---
 class Nodo(Base):
     __tablename__ = "nodos"
-    id = Column(String, primary_key=True, index=True) 
+    id = Column(String, primary_key=True, index=True)
+    nombre_equipo = Column(String, nullable=True)
     area = Column(String, index=True)
     direccion = Column(String, nullable=True)
     piso = Column(String, nullable=True)
+    mac_address = Column(String, unique=True, index=True, nullable=True)
+    hardware_id = Column(String, unique=True, index=True, nullable=True)
+    min_threshold = Column(Float, nullable=True)
+    max_threshold = Column(Float, nullable=True)
     bateria = Column(Integer, default=100)
     estado = Column(String, default="PENDING", index=True, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    retired_at = Column(DateTime(timezone=True), nullable=True)
     api_key_hash = Column(String, nullable=True)
     last_seen = Column(DateTime(timezone=True), nullable=True)
     firmware_version = Column(String, nullable=True)
@@ -73,7 +81,49 @@ class Nodo(Base):
     registrado_en = Column(DateTime(timezone=True), default=func.now())
     autorizado_en = Column(DateTime(timezone=True), nullable=True)
     sensores = relationship("Sensor", back_populates="nodo")
-    __table_args__ = (CheckConstraint("estado IN ('PENDING', 'ACTIVE', 'DISABLED')", name="ck_nodo_estado"),)
+    node_events = relationship("NodeEvent", back_populates="nodo", order_by="NodeEvent.created_at.desc()")
+    __table_args__ = (
+        CheckConstraint("estado IN ('PENDING', 'ACTIVE', 'DISABLED', 'RETIRED')", name="ck_nodo_estado"),
+    )
+
+    @property
+    def status(self) -> str:
+        if not self.is_active or self.estado in ("RETIRED", "DISABLED"):
+            return "retired"
+        if self.estado == "PENDING":
+            return "pending"
+        return "active"
+
+
+class PendingDevice(Base):
+    __tablename__ = "pending_devices"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    mac_address = Column(String, unique=True, index=True, nullable=False)
+    hardware_id = Column(String, index=True, nullable=True)
+    ip_address = Column(String, nullable=True)
+    firmware_version = Column(String, nullable=True)
+    last_reading = Column(Text, nullable=True)
+    last_temperature = Column(Float, nullable=True)
+    rssi = Column(Integer, nullable=True)
+    last_seen_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+
+
+class NodeEvent(Base):
+    __tablename__ = "node_events"
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False, index=True)
+    username = Column(String, nullable=False)
+    node_id = Column(String, ForeignKey("nodos.id"), nullable=False, index=True)
+    event_type = Column(String, nullable=False, index=True)
+    detail = Column(String, nullable=False)
+    reason = Column(String, nullable=True)
+    old_mac_address = Column(String, nullable=True)
+    new_mac_address = Column(String, nullable=True)
+    nodo = relationship("Nodo", back_populates="node_events")
+    __table_args__ = (
+        Index("ix_node_events_node_id_created_at", "node_id", created_at.desc()),
+    )
 
 class Sensor(Base):
     __tablename__ = "sensores"
@@ -135,7 +185,7 @@ class HistoricalMeasurement(Base):
     max_threshold = Column(Float, nullable=True)
     recorded_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     __table_args__ = (
-        Index("ix_mediciones_hist_node_sensor_recorded_at", "node_id", "sensor_id", desc("recorded_at")),
+        Index("ix_mediciones_hist_node_sensor_recorded_at", "node_id", "sensor_id", recorded_at.desc()),
     )
 
 class Suscripcion(Base):
@@ -199,17 +249,26 @@ class SensorInfo(BaseModel):
 
 class NodoInfo(BaseModel):
     id: str
+    nombre_equipo: Optional[str] = None
     area: str
     direccion: Optional[str] = None
     piso: Optional[str] = None
+    mac_address: Optional[str] = None
+    hardware_id: Optional[str] = None
+    min_threshold: Optional[float] = None
+    max_threshold: Optional[float] = None
     bateria: int
     estado: str
-    last_seen: datetime.datetime | None
-    firmware_version: str | None
-    uptime: int | None
-    reset_reason: str | None
+    status: str = "active"
+    is_active: bool = True
+    retired_at: datetime.datetime | None = None
+    last_seen: datetime.datetime | None = None
+    firmware_version: str | None = None
+    rssi: int | None = None
+    uptime: int | None = None
+    reset_reason: str | None = None
     sensores: List[SensorInfo] = Field(default_factory=list)
-    class Config: from_attributes = True 
+    class Config: from_attributes = True
 
 class NodoCreate(BaseModel):
     id: str
@@ -218,9 +277,91 @@ class NodoCreate(BaseModel):
     piso: Optional[str] = None
 
 class NodoUpdate(BaseModel):
+    nombre_equipo: Optional[str] = None
     area: str
     direccion: Optional[str] = None
     piso: Optional[str] = None
+    min_threshold: Optional[float] = None
+    max_threshold: Optional[float] = None
+
+class NodeSensorInput(BaseModel):
+    sensor_id: Optional[str] = Field(default=None, validation_alias=AliasChoices("sensor_id", "id"))
+    nombre_tarjeta: Optional[str] = None
+    tipo: str = "Temperatura"
+    unidad: Optional[str] = "°C"
+    limite_bajo: Optional[float] = None
+    limite_alto: Optional[float] = None
+    visible: bool = True
+
+class NodeCreateRequest(BaseModel):
+    node_id: Optional[str] = Field(default=None, validation_alias=AliasChoices("node_id", "id"))
+    nombre_equipo: str = Field(..., min_length=1, max_length=120)
+    area: str = Field(..., min_length=1, max_length=120)
+    direccion: Optional[str] = None
+    piso: Optional[str] = None
+    pending_device_id: Optional[int] = None
+    mac_address: Optional[str] = None
+    min_threshold: Optional[float] = None
+    max_threshold: Optional[float] = None
+    sensors: List[NodeSensorInput] = Field(default_factory=list)
+
+class NodeUpdateRequest(BaseModel):
+    nombre_equipo: Optional[str] = None
+    area: str = Field(..., min_length=1, max_length=120)
+    direccion: Optional[str] = None
+    piso: Optional[str] = None
+    min_threshold: Optional[float] = None
+    max_threshold: Optional[float] = None
+    apply_thresholds_to_sensors: bool = False
+
+class NodeHardwareReplaceRequest(BaseModel):
+    new_mac_address: Optional[str] = Field(default=None, validation_alias=AliasChoices("new_mac_address", "mac_address"))
+    pending_device_id: Optional[int] = None
+    reason: str = Field(..., min_length=3, max_length=500)
+
+class NodeRetireRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+class PendingDeviceOut(BaseModel):
+    id: int
+    mac_address: str
+    hardware_id: Optional[str] = None
+    ip_address: Optional[str] = None
+    firmware_version: Optional[str] = None
+    last_reading: Optional[Any] = None
+    last_temperature: Optional[float] = None
+    rssi: Optional[int] = None
+    last_seen_at: datetime.datetime
+    created_at: datetime.datetime
+
+class NodeEventOut(BaseModel):
+    id: int
+    created_at: datetime.datetime
+    username: str
+    node_id: str
+    event_type: str
+    detail: str
+    reason: Optional[str] = None
+    old_mac_address: Optional[str] = None
+    new_mac_address: Optional[str] = None
+    class Config: from_attributes = True
+
+class NodeCreateResponse(BaseModel):
+    node: NodoInfo
+    api_key: str
+
+class NodeReplaceResponse(BaseModel):
+    status: str
+    node_id: str
+    old_mac_address: str
+    new_mac_address: str
+    api_key: str
+    event: NodeEventOut
+
+class PendingTelemetryResponse(BaseModel):
+    status: str
+    mac_address: str
+    message: str
 
 class SensorCreate(BaseModel):
     id: str
@@ -290,6 +431,9 @@ class TelemetryBatchRequest(BaseModel):
     firmware: str
     uptime: int | None = None
     reset_reason: str | None = None
+    mac_address: str | None = None
+    hardware_id: str | None = None
+    rssi: int | None = None
     samples: list[TelemetrySampleIn] = Field(min_length=1, max_length=60)
 
 class RejectedSequence(BaseModel):
@@ -452,6 +596,128 @@ def get_db():
     try: yield db
     finally: db.close()
 
+def normalize_mac_address(raw: Optional[str], allow_empty: bool = False) -> Optional[str]:
+    """Normaliza una MAC a formato AA:BB:CC:DD:EE:FF."""
+    if raw is None or not str(raw).strip():
+        if allow_empty:
+            return None
+        raise ValueError("MAC address requerida")
+    cleaned = re.sub(r"[^0-9A-Fa-f]", "", str(raw).strip())
+    if len(cleaned) != 12:
+        raise ValueError("Formato de MAC inválido. Use AA:BB:CC:DD:EE:FF")
+    upper = cleaned.upper()
+    return ":".join(upper[i:i + 2] for i in range(0, 12, 2))
+
+
+def hardware_id_from_mac(mac_address: Optional[str]) -> Optional[str]:
+    if not mac_address:
+        return None
+    hex12 = re.sub(r"[^0-9A-Fa-f]", "", mac_address).upper()
+    return f"ESP32-{hex12[-6:]}" if len(hex12) >= 6 else None
+
+
+def _extract_client_ip(request: Optional[Request]) -> Optional[str]:
+    if request is None:
+        return None
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else None
+
+
+def _record_node_event(
+    db: Session,
+    *,
+    node_id: str,
+    username: str,
+    event_type: str,
+    detail: str,
+    reason: Optional[str] = None,
+    old_mac_address: Optional[str] = None,
+    new_mac_address: Optional[str] = None,
+) -> NodeEvent:
+    ev = NodeEvent(
+        node_id=node_id,
+        username=username,
+        event_type=event_type,
+        detail=detail,
+        reason=reason,
+        old_mac_address=old_mac_address,
+        new_mac_address=new_mac_address,
+    )
+    db.add(ev)
+    return ev
+
+
+def _parse_pending_reading(raw: Optional[str]) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+
+
+def _pending_device_to_out(item: PendingDevice) -> PendingDeviceOut:
+    return PendingDeviceOut(
+        id=item.id,
+        mac_address=item.mac_address,
+        hardware_id=item.hardware_id,
+        ip_address=item.ip_address,
+        firmware_version=item.firmware_version,
+        last_reading=_parse_pending_reading(item.last_reading),
+        last_temperature=item.last_temperature,
+        rssi=item.rssi,
+        last_seen_at=item.last_seen_at,
+        created_at=item.created_at,
+    )
+
+
+def _upsert_pending_device(
+    db: Session,
+    *,
+    mac_address: str,
+    hardware_id: Optional[str] = None,
+    ip_address: Optional[str] = None,
+    firmware_version: Optional[str] = None,
+    last_reading: Any = None,
+    last_temperature: Optional[float] = None,
+    rssi: Optional[int] = None,
+) -> PendingDevice:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    pending = db.query(PendingDevice).filter(PendingDevice.mac_address == mac_address).first()
+    serialized = json.dumps(last_reading, default=str) if last_reading is not None else None
+    if not pending:
+        pending = PendingDevice(
+            mac_address=mac_address,
+            hardware_id=hardware_id or hardware_id_from_mac(mac_address),
+            ip_address=ip_address,
+            firmware_version=firmware_version,
+            last_reading=serialized,
+            last_temperature=last_temperature,
+            rssi=rssi,
+            last_seen_at=now,
+            created_at=now,
+        )
+        db.add(pending)
+    else:
+        if hardware_id:
+            pending.hardware_id = hardware_id
+        if ip_address:
+            pending.ip_address = ip_address
+        if firmware_version:
+            pending.firmware_version = firmware_version
+        if serialized is not None:
+            pending.last_reading = serialized
+        if last_temperature is not None:
+            pending.last_temperature = last_temperature
+        if rssi is not None:
+            pending.rssi = rssi
+        pending.last_seen_at = now
+    db.flush()
+    return pending
+
+
 def get_current_device(
     credentials: HTTPAuthorizationCredentials | None = Depends(device_bearer),
     db: Session = Depends(get_db),
@@ -459,12 +725,19 @@ def get_current_device(
     creds_exc = HTTPException(status.HTTP_401_UNAUTHORIZED, "Credenciales inválidas")
     if not credentials or credentials.scheme.lower() != "bearer":
         raise creds_exc
-    device_id, separator, secret = credentials.credentials.partition(".")
-    if not separator or not device_id or not secret:
+    identifier, separator, secret = credentials.credentials.partition(".")
+    if not separator or not identifier or not secret:
         raise creds_exc
+    filters = [Nodo.id == identifier, Nodo.hardware_id == identifier]
+    try:
+        norm_mac = normalize_mac_address(identifier, allow_empty=True)
+    except ValueError:
+        norm_mac = None
+    if norm_mac:
+        filters.append(Nodo.mac_address == norm_mac)
     # Serializa paquetes del mismo dispositivo y cambios de autorización.
-    device = db.query(Nodo).filter(Nodo.id == device_id).with_for_update().first()
-    if not device or device.estado != "ACTIVE" or not device.api_key_hash:
+    device = db.query(Nodo).filter(or_(*filters)).with_for_update().first()
+    if not device or not device.is_active or device.estado != "ACTIVE" or not device.api_key_hash:
         raise creds_exc
     if not verify_password(secret, device.api_key_hash):
         raise creds_exc
@@ -858,6 +1131,46 @@ def seed_database(db: Session):
 
     logger.info("Inicialización de base de datos completada.")
 
+def _ensure_node_lifecycle_schema() -> None:
+    """Agrega columnas nuevas de nodos en despliegues existentes si aún no corrió Alembic."""
+    schema = inspect(engine)
+    if not schema.has_table("nodos"):
+        return
+    existing_cols = {c["name"] for c in schema.get_columns("nodos")}
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "postgresql":
+            statements = [
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS nombre_equipo VARCHAR",
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS mac_address VARCHAR",
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS hardware_id VARCHAR",
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS min_threshold DOUBLE PRECISION",
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS max_threshold DOUBLE PRECISION",
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+                "ALTER TABLE nodos ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_nodos_mac_address ON nodos (mac_address)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_nodos_hardware_id ON nodos (hardware_id)",
+                "UPDATE nodos SET is_active = FALSE WHERE estado IN ('DISABLED', 'RETIRED') AND is_active = TRUE",
+                "ALTER TABLE nodos DROP CONSTRAINT IF EXISTS ck_nodo_estado",
+                "ALTER TABLE nodos ADD CONSTRAINT ck_nodo_estado CHECK (estado IN ('PENDING', 'ACTIVE', 'DISABLED', 'RETIRED'))",
+            ]
+            for stmt in statements:
+                conn.execute(text(stmt))
+        else:
+            col_defs = {
+                "nombre_equipo": "VARCHAR",
+                "mac_address": "VARCHAR",
+                "hardware_id": "VARCHAR",
+                "min_threshold": "FLOAT",
+                "max_threshold": "FLOAT",
+                "is_active": "BOOLEAN NOT NULL DEFAULT 1",
+                "retired_at": "DATETIME",
+            }
+            for col_name, col_type in col_defs.items():
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE nodos ADD COLUMN {col_name} {col_type}"))
+
+
 @app.on_event("startup")
 async def on_startup():
     # create_all solo inicializa una DB nueva; no migra esquemas existentes.
@@ -867,6 +1180,7 @@ async def on_startup():
         if (not schema.has_table("telemetry_samples") or "sample_id" not in columns or
                 not isinstance(columns.get("sequence", {}).get("type"), BigInteger)):
             raise RuntimeError("Migracion obligatoria: alembic -c backend/alembic.ini upgrade head")
+    _ensure_node_lifecycle_schema()
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         try:
@@ -1014,31 +1328,503 @@ def delete_user_verified(req: UserDeleteRequest, u: Annotated[User, Depends(get_
     db.add(Evento(tipo_evento="BORRAR_USUARIO", username=u.username, detalle=f"Usuario {req.username_to_delete} eliminado"))
     db.commit()
 
+def _filter_nodes_by_status(query, status_filter: Optional[str]):
+    if not status_filter or status_filter.lower() == "all":
+        return query
+    normalized = status_filter.strip().lower()
+    if normalized == "active":
+        return query.filter(Nodo.is_active == True, Nodo.estado == "ACTIVE")
+    if normalized == "retired":
+        return query.filter(or_(Nodo.is_active == False, Nodo.estado.in_(["RETIRED", "DISABLED"])))
+    if normalized == "pending":
+        return query.filter(Nodo.estado == "PENDING")
+    raise HTTPException(400, "Filtro de estado inválido. Use active, retired, pending o all.")
+
+
+def _validate_thresholds(min_val: Optional[float], max_val: Optional[float]) -> None:
+    if min_val is not None and not math.isfinite(min_val):
+        raise HTTPException(400, "Umbral mínimo inválido")
+    if max_val is not None and not math.isfinite(max_val):
+        raise HTTPException(400, "Umbral máximo inválido")
+    if min_val is not None and max_val is not None and min_val >= max_val:
+        raise HTTPException(400, "El umbral mínimo debe ser menor que el umbral máximo")
+
+
+def _generate_unique_node_id(db: Session, nombre_equipo: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", nombre_equipo.strip()).strip("-").upper()[:16] or "NODO"
+    for _ in range(10):
+        candidate = f"{slug}-{secrets.token_hex(2).upper()}"
+        if not db.query(Nodo.id).filter(Nodo.id == candidate).first():
+            return candidate
+    return f"NODO-{secrets.token_hex(4).upper()}"
+
+
+def _sensor_defaults_from_pending(pending: Optional[PendingDevice], node_id: str, nombre_equipo: str,
+                                  min_t: Optional[float], max_t: Optional[float]) -> list[NodeSensorInput]:
+    if not pending or not pending.last_reading:
+        return []
+    parsed = _parse_pending_reading(pending.last_reading)
+    raw_readings = []
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("readings"), list):
+            raw_readings = parsed["readings"]
+        elif parsed.get("temperature") is not None or parsed.get("value") is not None:
+            raw_readings = [{"sensor_id": "temp_1", "type": "TEMPERATURE"}]
+    elif isinstance(parsed, list):
+        raw_readings = parsed
+    sensors_out: list[NodeSensorInput] = []
+    seen_ids: set[str] = set()
+    for idx, r in enumerate(raw_readings, start=1):
+        if not isinstance(r, dict):
+            continue
+        raw_sid = r.get("sensor_id") or r.get("rom") or f"sensor_{idx}"
+        raw_type = r.get("type")
+        if re.fullmatch(r"[0-9a-fA-F]{16}", str(raw_sid)):
+            tipo, unidad = "Temperatura", "°C"
+            sid = str(raw_sid).upper()
+        else:
+            tipo, unidad = SENSOR_TYPE_INFO.get(raw_type, ("Temperatura", "°C"))
+            sid = str(raw_sid)
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        sensors_out.append(NodeSensorInput(
+            sensor_id=sid,
+            nombre_tarjeta=f"{nombre_equipo} - {tipo}" if len(raw_readings) > 1 else nombre_equipo,
+            tipo=tipo,
+            unidad=unidad,
+            limite_bajo=min_t,
+            limite_alto=max_t,
+            visible=True,
+        ))
+    return sensors_out
+
+
 @app.get("/api/nodos/all", response_model=List[NodoInfo])
-def get_all_nodos(u: Annotated[User, Depends(get_current_active_user)], db: Session = Depends(get_db)):
+def get_all_nodos(
+    u: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db),
+    status: Optional[str] = None,
+):
     query = db.query(Nodo).options(joinedload(Nodo.sensores))
     if u.rol != "Admin":
         areas_permitidas = [s.area for s in u.suscripciones]
-        if not areas_permitidas: return []
+        if not areas_permitidas:
+            return []
         query = query.filter(Nodo.area.in_(areas_permitidas))
-    return query.all()
+    query = _filter_nodes_by_status(query, status)
+    return query.order_by(Nodo.id.asc()).all()
+
+
+@app.get("/api/nodes", response_model=List[NodoInfo])
+def list_nodes(
+    u: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db),
+    status: Optional[str] = Query(default=None),
+):
+    query = db.query(Nodo).options(joinedload(Nodo.sensores))
+    if u.rol != "Admin":
+        areas_permitidas = [s.area for s in u.suscripciones]
+        if not areas_permitidas:
+            return []
+        query = query.filter(Nodo.area.in_(areas_permitidas))
+    query = _filter_nodes_by_status(query, status)
+    return query.order_by(Nodo.id.asc()).all()
+
+
+@app.get("/api/nodes/pending", response_model=List[PendingDeviceOut])
+def list_pending_devices(
+    u: Annotated[User, Depends(get_current_admin_user)],
+    db: Session = Depends(get_db),
+):
+    rows = db.query(PendingDevice).order_by(PendingDevice.last_seen_at.desc()).all()
+    return [_pending_device_to_out(r) for r in rows]
+
+
+@app.delete("/api/nodes/pending/{pending_id}", status_code=204)
+def dismiss_pending_device(
+    pending_id: int,
+    u: Annotated[User, Depends(get_current_admin_user)],
+    db: Session = Depends(get_db),
+):
+    pending = db.query(PendingDevice).filter(PendingDevice.id == pending_id).first()
+    if not pending:
+        raise HTTPException(404, "Dispositivo pendiente no encontrado")
+    db.delete(pending)
+    db.commit()
+
+
+@app.post("/api/nodes", response_model=NodeCreateResponse, status_code=201)
+def create_or_approve_node(
+    req: NodeCreateRequest,
+    u: Annotated[User, Depends(get_current_admin_user)],
+    db: Session = Depends(get_db),
+):
+    area_clean = req.area.strip()
+    if not area_clean or area_clean in ("Pendiente", "Sin asignar"):
+        raise HTTPException(400, "Asigne un sector/área válido.")
+    nombre_clean = req.nombre_equipo.strip()
+    if not nombre_clean:
+        raise HTTPException(400, "El nombre del equipo es obligatorio.")
+    _validate_thresholds(req.min_threshold, req.max_threshold)
+
+    pending: Optional[PendingDevice] = None
+    norm_mac: Optional[str] = None
+    hw_id: Optional[str] = None
+    fw_version: Optional[str] = None
+    rssi_val: Optional[int] = None
+
+    if req.pending_device_id is not None:
+        pending = db.query(PendingDevice).filter(PendingDevice.id == req.pending_device_id).first()
+        if not pending:
+            raise HTTPException(404, "Dispositivo pendiente no encontrado")
+        norm_mac = pending.mac_address
+        hw_id = pending.hardware_id or hardware_id_from_mac(norm_mac)
+        fw_version = pending.firmware_version
+        rssi_val = pending.rssi
+    elif req.mac_address and req.mac_address.strip():
+        try:
+            norm_mac = normalize_mac_address(req.mac_address)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        pending = db.query(PendingDevice).filter(PendingDevice.mac_address == norm_mac).first()
+        hw_id = (pending.hardware_id if pending else None) or hardware_id_from_mac(norm_mac)
+        if pending:
+            fw_version = pending.firmware_version
+            rssi_val = pending.rssi
+
+    node_id = req.node_id.strip() if req.node_id and req.node_id.strip() else _generate_unique_node_id(db, nombre_clean)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", node_id):
+        raise HTTPException(400, "ID de nodo inválido (use 2-64 caracteres alfanuméricos, guion o guion bajo).")
+    if db.query(Nodo).filter(Nodo.id == node_id).first():
+        raise HTTPException(409, f"Ya existe un nodo con ID '{node_id}'")
+
+    if norm_mac:
+        conflict = db.query(Nodo).filter(
+            or_(Nodo.mac_address == norm_mac, Nodo.hardware_id == hw_id)
+        ).first()
+        if conflict:
+            raise HTTPException(409, f"La placa {norm_mac} ya está asociada al nodo {conflict.id}")
+
+    secret = secrets.token_urlsafe(32)
+    api_key = f"{node_id}.{secret}"
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    nodo = Nodo(
+        id=node_id,
+        nombre_equipo=nombre_clean,
+        area=area_clean,
+        direccion=req.direccion.strip() if req.direccion else None,
+        piso=req.piso.strip() if req.piso else None,
+        mac_address=norm_mac,
+        hardware_id=hw_id,
+        min_threshold=req.min_threshold,
+        max_threshold=req.max_threshold,
+        estado="ACTIVE",
+        is_active=True,
+        api_key_hash=password_hash.hash(secret),
+        firmware_version=fw_version,
+        rssi=rssi_val,
+        last_seen=pending.last_seen_at if pending else None,
+        registrado_en=now,
+        autorizado_en=now,
+    )
+    db.add(nodo)
+    db.flush()
+
+    sensor_inputs = list(req.sensors)
+    if not sensor_inputs and pending is not None:
+        sensor_inputs = _sensor_defaults_from_pending(
+            pending, node_id, nombre_clean, req.min_threshold, req.max_threshold
+        )
+
+    for idx, s_in in enumerate(sensor_inputs, start=1):
+        raw_sid = (s_in.sensor_id or f"sensor_{idx}").strip()
+        if re.fullmatch(r"[0-9a-fA-F]{16}", raw_sid):
+            db_sid = raw_sid.upper()
+        elif ":" in raw_sid:
+            db_sid = raw_sid
+        else:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", raw_sid):
+                raise HTTPException(400, f"ID de sensor inválido: {raw_sid}")
+            db_sid = f"{node_id}:{raw_sid}"
+        if db.query(Sensor).filter(Sensor.id == db_sid).first():
+            raise HTTPException(409, f"El sensor '{db_sid}' ya existe en el sistema")
+        low = s_in.limite_bajo if s_in.limite_bajo is not None else req.min_threshold
+        high = s_in.limite_alto if s_in.limite_alto is not None else req.max_threshold
+        _validate_thresholds(low, high)
+        db.add(Sensor(
+            id=db_sid,
+            id_nodo=node_id,
+            nombre_tarjeta=(s_in.nombre_tarjeta or f"{nombre_clean}").strip(),
+            tipo=s_in.tipo or "Temperatura",
+            unidad=s_in.unidad if s_in.unidad is not None else "°C",
+            limite_bajo=low,
+            limite_alto=high,
+            visible=s_in.visible,
+        ))
+
+    if pending is not None:
+        db.delete(pending)
+
+    detail_mac = f" con placa MAC {norm_mac}" if norm_mac else " sin hardware asignado aún"
+    _record_node_event(
+        db,
+        node_id=node_id,
+        username=u.username,
+        event_type="created",
+        detail=f"Alta de nodo '{nombre_clean}' en sector '{area_clean}'{detail_mac}",
+        new_mac_address=norm_mac,
+    )
+    db.add(Evento(tipo_evento="CREAR_NODO", username=u.username, detalle=f"Nodo {node_id} ({nombre_clean}) creado"))
+    db.commit()
+    db.refresh(nodo)
+    return NodeCreateResponse(node=NodoInfo.model_validate(nodo), api_key=api_key)
+
+
+@app.put("/api/nodes/{node_id}", response_model=NodoInfo)
+def update_node_lifecycle(
+    node_id: str,
+    d: NodeUpdateRequest,
+    u: Annotated[User, Depends(get_current_admin_user)],
+    db: Session = Depends(get_db),
+):
+    nodo = db.query(Nodo).options(joinedload(Nodo.sensores)).filter(Nodo.id == node_id).first()
+    if not nodo:
+        raise HTTPException(404, "Nodo no encontrado")
+    if not nodo.is_active or nodo.estado in ("RETIRED", "DISABLED"):
+        raise HTTPException(409, "No se puede editar un nodo dado de baja")
+    area_clean = d.area.strip()
+    if not area_clean or area_clean in ("Pendiente", "Sin asignar"):
+        raise HTTPException(400, "Asigne un sector/área válido.")
+    _validate_thresholds(d.min_threshold, d.max_threshold)
+
+    changes: list[str] = []
+    if d.nombre_equipo is not None and d.nombre_equipo.strip() != (nodo.nombre_equipo or ""):
+        nodo.nombre_equipo = d.nombre_equipo.strip() or None
+        changes.append(f"equipo='{nodo.nombre_equipo}'")
+    if area_clean != nodo.area:
+        nodo.area = area_clean
+        changes.append(f"sector='{area_clean}'")
+    new_dir = d.direccion.strip() if d.direccion else None
+    if new_dir != nodo.direccion:
+        nodo.direccion = new_dir
+        changes.append(f"ubicación='{new_dir or ''}'")
+    new_piso = d.piso.strip() if d.piso else None
+    if new_piso != nodo.piso:
+        nodo.piso = new_piso
+        changes.append(f"piso='{new_piso or ''}'")
+    if d.min_threshold != nodo.min_threshold or d.max_threshold != nodo.max_threshold:
+        nodo.min_threshold = d.min_threshold
+        nodo.max_threshold = d.max_threshold
+        changes.append(f"umbrales=[{d.min_threshold}, {d.max_threshold}]")
+        if d.apply_thresholds_to_sensors:
+            for s in nodo.sensores:
+                if d.min_threshold is not None:
+                    s.limite_bajo = d.min_threshold
+                if d.max_threshold is not None:
+                    s.limite_alto = d.max_threshold
+
+    _record_node_event(
+        db,
+        node_id=nodo.id,
+        username=u.username,
+        event_type="updated",
+        detail="Actualización de nodo" + (": " + ", ".join(changes) if changes else " (sin cambios)"),
+    )
+    db.add(Evento(tipo_evento="EDITAR_NODO", username=u.username, detalle=f"Nodo {node_id} editado"))
+    db.commit()
+    db.refresh(nodo)
+    return NodoInfo.model_validate(nodo)
+
+
+@app.post("/api/nodes/{node_id}/replace", response_model=NodeReplaceResponse)
+def replace_node_hardware(
+    node_id: str,
+    req: NodeHardwareReplaceRequest,
+    u: Annotated[User, Depends(get_current_admin_user)],
+    db: Session = Depends(get_db),
+):
+    reason_clean = req.reason.strip()
+    if len(reason_clean) < 3:
+        raise HTTPException(400, "Debe indicar el motivo del reemplazo (mínimo 3 caracteres).")
+    nodo = db.query(Nodo).filter(Nodo.id == node_id).with_for_update().first()
+    if not nodo:
+        raise HTTPException(404, "Nodo no encontrado")
+    if not nodo.is_active or nodo.estado != "ACTIVE":
+        raise HTTPException(409, "Solo se puede reemplazar el hardware de un nodo activo")
+
+    pending: Optional[PendingDevice] = None
+    if req.pending_device_id is not None:
+        pending = db.query(PendingDevice).filter(PendingDevice.id == req.pending_device_id).first()
+        if not pending:
+            raise HTTPException(404, "Dispositivo pendiente no encontrado")
+        new_mac = pending.mac_address
+        new_hw_id = pending.hardware_id or hardware_id_from_mac(new_mac)
+    else:
+        try:
+            new_mac = normalize_mac_address(req.new_mac_address)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        pending = db.query(PendingDevice).filter(PendingDevice.mac_address == new_mac).first()
+        new_hw_id = (pending.hardware_id if pending else None) or hardware_id_from_mac(new_mac)
+
+    if new_mac == nodo.mac_address:
+        raise HTTPException(400, "La nueva MAC debe ser distinta a la placa actual")
+
+    conflict = db.query(Nodo).filter(
+        Nodo.id != nodo.id,
+        or_(Nodo.mac_address == new_mac, Nodo.hardware_id == new_hw_id),
+    ).first()
+    if conflict:
+        raise HTTPException(409, f"La placa {new_mac} ya está asignada al nodo {conflict.id}")
+
+    old_mac = nodo.mac_address or nodo.hardware_id or "Sin hardware previo"
+    secret = secrets.token_urlsafe(32)
+    api_key = f"{nodo.id}.{secret}"
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    nodo.mac_address = new_mac
+    nodo.hardware_id = new_hw_id
+    nodo.api_key_hash = password_hash.hash(secret)
+    nodo.autorizado_en = now
+    if pending:
+        if pending.firmware_version:
+            nodo.firmware_version = pending.firmware_version
+        if pending.rssi is not None:
+            nodo.rssi = pending.rssi
+        nodo.last_seen = pending.last_seen_at
+        db.delete(pending)
+
+    event = _record_node_event(
+        db,
+        node_id=nodo.id,
+        username=u.username,
+        event_type="hardware_replaced",
+        detail=f"Reemplazo de placa MAC {old_mac} por {new_mac} - Motivo: {reason_clean}",
+        reason=reason_clean,
+        old_mac_address=old_mac,
+        new_mac_address=new_mac,
+    )
+    db.add(Evento(
+        tipo_evento="REEMPLAZO_NODO",
+        username=u.username,
+        detalle=f"Nodo {nodo.id}: placa {old_mac} reemplazada por {new_mac} ({reason_clean})",
+    ))
+    db.commit()
+    db.refresh(event)
+    return NodeReplaceResponse(
+        status="ok",
+        node_id=nodo.id,
+        old_mac_address=old_mac,
+        new_mac_address=new_mac,
+        api_key=api_key,
+        event=NodeEventOut.model_validate(event),
+    )
+
+
+@app.delete("/api/nodes/{node_id}")
+def retire_node(
+    node_id: str,
+    u: Annotated[User, Depends(get_current_admin_user)],
+    db: Session = Depends(get_db),
+    payload: Optional[NodeRetireRequest] = Body(default=None),
+    reason: Optional[str] = Query(default=None, max_length=500),
+):
+    nodo = db.query(Nodo).options(joinedload(Nodo.sensores)).filter(Nodo.id == node_id).with_for_update().first()
+    if not nodo:
+        raise HTTPException(404, "Nodo no encontrado")
+    if not nodo.is_active or nodo.estado in ("RETIRED", "DISABLED"):
+        raise HTTPException(409, "El nodo ya fue dado de baja")
+
+    effective_reason = ((payload.reason if payload else None) or reason or "").strip() or None
+    old_mac = nodo.mac_address or nodo.hardware_id
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    nodo.is_active = False
+    nodo.estado = "RETIRED"
+    nodo.retired_at = now
+    nodo.api_key_hash = None
+    nodo.mac_address = None
+    nodo.hardware_id = None
+
+    for sensor in nodo.sensores:
+        sensor.alarm_state = "NORMAL"
+        sensor.alarm_pending_since = None
+
+    detail = f"Baja lógica del nodo (hardware revocado: {old_mac or 'N/A'})"
+    if effective_reason:
+        detail += f" - Motivo: {effective_reason}"
+
+    _record_node_event(
+        db,
+        node_id=nodo.id,
+        username=u.username,
+        event_type="retired",
+        detail=detail,
+        reason=effective_reason,
+        old_mac_address=old_mac,
+    )
+    db.add(Evento(
+        tipo_evento="BAJA_NODO",
+        username=u.username,
+        detalle=f"Nodo {nodo.id} dado de baja lógica (historial conservado)",
+    ))
+    db.commit()
+    return {
+        "status": "retired",
+        "node_id": nodo.id,
+        "is_active": False,
+        "retired_at": now.isoformat(),
+    }
+
+
+@app.get("/api/nodes/{node_id}/events", response_model=List[NodeEventOut])
+def get_node_events(
+    node_id: str,
+    u: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db),
+):
+    nodo = db.query(Nodo).filter(Nodo.id == node_id).first()
+    if not nodo:
+        raise HTTPException(404, "Nodo no encontrado")
+    if u.rol != "Admin" and nodo.area not in [s.area for s in u.suscripciones]:
+        raise HTTPException(403, "Permisos insuficientes")
+    events = (
+        db.query(NodeEvent)
+        .filter(NodeEvent.node_id == node_id)
+        .order_by(NodeEvent.created_at.desc(), NodeEvent.id.desc())
+        .all()
+    )
+    return [NodeEventOut.model_validate(e) for e in events]
+
 
 @app.post("/api/nodos/crear")
 def create_node(d: NodoCreate, u: Annotated[User, Depends(get_current_supervisor_user)], db: Session = Depends(get_db)):
-    if db.query(Nodo).filter(Nodo.id==d.id).first(): raise HTTPException(400, "Existe")
-    db.add(Nodo(id=d.id, area=d.area, direccion=d.direccion, piso=d.piso))
+    if db.query(Nodo).filter(Nodo.id == d.id).first():
+        raise HTTPException(400, "Existe")
+    db.add(Nodo(id=d.id, nombre_equipo=d.id, area=d.area, direccion=d.direccion, piso=d.piso))
+    _record_node_event(db, node_id=d.id, username=u.username, event_type="created", detail=f"Nodo {d.id} creado en {d.area}")
     db.add(Evento(tipo_evento="CREAR_NODO", username=u.username, detalle=f"Nodo {d.id} creado"))
     db.commit()
-    return {"status":"ok"}
+    return {"status": "ok"}
+
 
 @app.put("/api/nodos/editar/{nid}")
 def update_node(nid: str, d: NodoUpdate, u: Annotated[User, Depends(get_current_supervisor_user)], db: Session = Depends(get_db)):
-    n = db.query(Nodo).filter(Nodo.id==nid).first()
-    if not n: raise HTTPException(404)
+    n = db.query(Nodo).filter(Nodo.id == nid).first()
+    if not n:
+        raise HTTPException(404)
+    if d.nombre_equipo is not None:
+        n.nombre_equipo = d.nombre_equipo.strip() or n.nombre_equipo
     n.area, n.direccion, n.piso = d.area, d.direccion, d.piso
+    if d.min_threshold is not None or d.max_threshold is not None:
+        _validate_thresholds(d.min_threshold, d.max_threshold)
+        n.min_threshold, n.max_threshold = d.min_threshold, d.max_threshold
+    _record_node_event(db, node_id=nid, username=u.username, event_type="updated", detail=f"Nodo {nid} actualizado (sector: {d.area})")
     db.add(Evento(tipo_evento="EDITAR_NODO", username=u.username, detalle=f"Nodo {nid} editado"))
     db.commit()
-    return {"id": n.id, "area": n.area, "direccion": n.direccion,
+    return {"id": n.id, "nombre_equipo": n.nombre_equipo, "area": n.area, "direccion": n.direccion,
             "piso": n.piso, "bateria": n.bateria}
 
 @app.post("/api/sensores/crear")
@@ -1069,10 +1855,15 @@ def get_status(u: Annotated[User, Depends(get_current_active_user)], db: Session
     raw = db.execute(query).fetchall()
     ultimos_datos = {row[0]: {"valor": row[1], "ts": row[2], "status": row[3]} for row in raw}
     
-    sensores_query = db.query(Sensor).options(joinedload(Sensor.nodo))
+    sensores_query = db.query(Sensor).options(joinedload(Sensor.nodo)).join(Sensor.nodo).filter(
+        Nodo.is_active == True,
+        Nodo.estado == "ACTIVE",
+    )
     if u.rol != "Admin":
-        sensores_query = sensores_query.join(Sensor.nodo).filter(
-            Nodo.area.in_([sub.area for sub in u.suscripciones]))
+        areas_permitidas = [sub.area for sub in u.suscripciones]
+        if not areas_permitidas:
+            return []
+        sensores_query = sensores_query.filter(Nodo.area.in_(areas_permitidas))
     sensores = sensores_query.all()
     estado_final = []
     ahora = datetime.datetime.now(datetime.timezone.utc)
@@ -1273,7 +2064,17 @@ def authorize_device(nid: str, u: Annotated[User, Depends(get_current_admin_user
         # Las credenciales anteriores requieren reprovisionamiento en este prototipo.
         device.api_key_hash = password_hash.hash(secret)
         device.estado = "ACTIVE"
+        device.is_active = True
+        device.retired_at = None
         device.autorizado_en = datetime.datetime.now(datetime.timezone.utc)
+        _record_node_event(
+            db,
+            node_id=nid,
+            username=u.username,
+            event_type="created",
+            detail=f"Nodo {nid} autorizado/activado",
+            new_mac_address=device.mac_address,
+        )
         db.add(Evento(tipo_evento="NODO_AUTORIZADO", username=u.username, detalle=f"Nodo {nid} autorizado"))
         db.commit()
     except Exception:
@@ -1285,10 +2086,29 @@ def authorize_device(nid: str, u: Annotated[User, Depends(get_current_admin_user
 @app.post("/api/v1/devices/{nid}/disable")
 def disable_device(nid: str, u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db)):
     try:
-        device = db.query(Nodo).filter(Nodo.id == nid).with_for_update().first()
+        device = db.query(Nodo).options(joinedload(Nodo.sensores)).filter(Nodo.id == nid).with_for_update().first()
         if not device:
             raise HTTPException(404, "Nodo no encontrado")
-        device.estado = "DISABLED"
+        old_mac = device.mac_address or device.hardware_id
+        now = datetime.datetime.now(datetime.timezone.utc)
+        device.estado = "RETIRED"
+        device.is_active = False
+        device.retired_at = now
+        device.api_key_hash = None
+        device.mac_address = None
+        device.hardware_id = None
+        for sensor in device.sensores:
+            sensor.alarm_state = "NORMAL"
+            sensor.alarm_pending_since = None
+        _record_node_event(
+            db,
+            node_id=nid,
+            username=u.username,
+            event_type="retired",
+            detail=f"Baja lógica del nodo (hardware revocado: {old_mac or 'N/A'})",
+            old_mac_address=old_mac,
+        )
+        db.add(Evento(tipo_evento="BAJA_NODO", username=u.username, detalle=f"Nodo {nid} dado de baja lógica"))
         db.commit()
     except Exception:
         db.rollback()
@@ -1365,13 +2185,96 @@ def sample_rejection(sample, sensors, device_id):
     return None
 
 
-@app.post("/api/v1/telemetry", response_model=TelemetryAck)
+async def get_telemetry_device_or_pending(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(device_bearer),
+    db: Session = Depends(get_db),
+) -> Optional[Nodo]:
+    if credentials is not None:
+        return get_current_device(credentials, db)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get("mac_address"), str) and body.get("mac_address").strip():
+        try:
+            norm_mac = normalize_mac_address(body.get("mac_address"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        existing_active = db.query(Nodo).filter(
+            Nodo.mac_address == norm_mac,
+            Nodo.is_active == True,
+            Nodo.estado == "ACTIVE",
+        ).first()
+        if existing_active:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Credenciales inválidas")
+        return None
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Credenciales inválidas")
+
+
+def _extract_last_reading_from_batch(data: TelemetryBatchRequest) -> tuple[Any, Optional[float]]:
+    if not data.samples:
+        return None, None
+    last_sample = data.samples[-1]
+    serialized_readings = []
+    last_temp: Optional[float] = None
+    for r in last_sample.readings:
+        if isinstance(r, ReadingIn):
+            item = {
+                "sensor_id": r.sensor_id,
+                "type": r.type,
+                "value": r.value,
+                "status": r.status,
+            }
+            serialized_readings.append(item)
+            if last_temp is None and r.status == "OK" and r.value is not None and math.isfinite(r.value):
+                last_temp = r.value
+        elif isinstance(r, dict):
+            serialized_readings.append(r)
+            val = r.get("value")
+            if last_temp is None and isinstance(val, (int, float)) and math.isfinite(val):
+                last_temp = float(val)
+    payload = {
+        "sequence": last_sample.sequence,
+        "measured_at": last_sample.measured_at.isoformat() if last_sample.measured_at else None,
+        "readings": serialized_readings,
+    }
+    return payload, last_temp
+
+
+@app.post("/api/v1/telemetry", response_model=TelemetryAck | PendingTelemetryResponse)
 async def ingest(
     data: TelemetryBatchRequest,
     bg: BackgroundTasks,
-    device: Nodo = Depends(get_current_device),
+    device: Nodo | None = Depends(get_telemetry_device_or_pending),
     db: Session = Depends(get_db),
+    request: Request | None = None,
 ):
+    if device is None:
+        try:
+            norm_mac = normalize_mac_address(data.mac_address)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        last_reading, last_temp = _extract_last_reading_from_batch(data)
+        _upsert_pending_device(
+            db,
+            mac_address=norm_mac,
+            hardware_id=data.hardware_id,
+            ip_address=_extract_client_ip(request),
+            firmware_version=data.firmware,
+            last_reading=last_reading,
+            last_temperature=last_temp,
+            rssi=data.rssi,
+        )
+        db.commit()
+        return JSONResponse(
+            status_code=202,
+            content={
+                "status": "pending",
+                "mac_address": norm_mac,
+                "message": "Dispositivo registrado en lista de pendientes",
+            },
+        )
     device_id = device.id
     # Un conflicto concurrente uq_device_sequence revierte y reprocesa TODO el batch.
     # Los ACK y emails de la transaccion revertida nunca se publican.
@@ -1494,6 +2397,132 @@ async def ingest(
             html = f"<h2>{escape(event_type)}</h2><p>Sensor: {escape(name)}</p><p>{escape(message)}</p>"
             bg.add_task(enviar_email_alerta, conf_dict, emails, f"Alerta: {name}", html)
     return ack
+
+
+@app.post("/api/telemetry")
+async def ingest_flexible_telemetry(
+    request: Request,
+    bg: BackgroundTasks,
+    credentials: HTTPAuthorizationCredentials | None = Depends(device_bearer),
+    db: Session = Depends(get_db),
+):
+    """Endpoint de telemetría con auto-descubrimiento automático en pending_devices para MACs no registradas."""
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "JSON inválido") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Se esperaba un objeto JSON")
+
+    if credentials is not None:
+        device = get_current_device(credentials, db)
+        if isinstance(body.get("samples"), list) and body.get("samples"):
+            batch = TelemetryBatchRequest.model_validate(body)
+            return await ingest(batch, bg, device, db, request)
+        # Payload simple autenticado {temperature, sensor_id, ...}
+        temp_val = body.get("temperature") if body.get("temperature") is not None else body.get("value")
+        if temp_val is None or not isinstance(temp_val, (int, float)) or not math.isfinite(temp_val):
+            raise HTTPException(422, "Lectura inválida")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        raw_sid = str(body.get("sensor_id") or body.get("rom") or "temp_1")
+        sensor_id = raw_sid.upper() if re.fullmatch(r"[0-9a-fA-F]{16}", raw_sid) else f"{device.id}:{raw_sid}"
+        sensor = db.query(Sensor).filter(Sensor.id == sensor_id).first()
+        if sensor is None:
+            sensor = Sensor(
+                id=sensor_id,
+                id_nodo=device.id,
+                nombre_tarjeta=device.nombre_equipo or f"Sensor {raw_sid}",
+                tipo="Temperatura",
+                unidad="°C",
+                limite_bajo=device.min_threshold,
+                limite_alto=device.max_threshold,
+                visible=True,
+            )
+            db.add(sensor)
+            db.flush()
+        elif sensor.id_nodo != device.id:
+            raise HTTPException(409, "Conflicto de propiedad de sensor")
+        value = float(temp_val) + (sensor.calibration_offset or 0)
+        if sensor.limite_alto is not None and value > sensor.limite_alto:
+            hist_status = "Alerta Alta"
+        elif sensor.limite_bajo is not None and value < sensor.limite_bajo:
+            hist_status = "Alerta Baja"
+        else:
+            hist_status = "Normal"
+        seq = int(body.get("sequence") or int(now.timestamp() * 1000))
+        acq = TelemetrySample(device_id=device.id, sequence=seq, measured_at=now, received_at=now)
+        db.add(acq)
+        db.flush()
+        db.add(Lectura(id_nodo=device.id, sequence=seq, sample_id=acq.id, id_sensor=sensor_id,
+                       valor=value, measured_at=now, status="OK"))
+        db.add(HistoricalMeasurement(
+            node_id=device.id, sensor_id=sensor_id, temperature=value, status=hist_status,
+            min_threshold=sensor.limite_bajo, max_threshold=sensor.limite_alto, recorded_at=now,
+        ))
+        device.last_seen = now
+        if body.get("firmware"):
+            device.firmware_version = str(body["firmware"])
+        if isinstance(body.get("rssi"), int):
+            device.rssi = body["rssi"]
+        for event_type, message in evaluate_alarm(sensor, value, now):
+            db.add(Evento(tipo_evento=event_type, id_sensor=sensor_id, ts=now, detalle=message))
+        db.commit()
+        return {"status": "ok", "node_id": device.id, "sequence": seq}
+
+    raw_mac = body.get("mac_address")
+    if not isinstance(raw_mac, str) or not raw_mac.strip():
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Credenciales inválidas")
+    try:
+        norm_mac = normalize_mac_address(raw_mac)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    existing_active = db.query(Nodo).filter(
+        Nodo.mac_address == norm_mac,
+        Nodo.is_active == True,
+        Nodo.estado == "ACTIVE",
+    ).first()
+    if existing_active:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Credenciales inválidas")
+
+    last_temp: Optional[float] = None
+    for key in ("temperature", "temp", "value"):
+        if isinstance(body.get(key), (int, float)) and math.isfinite(body[key]):
+            last_temp = float(body[key])
+            break
+    if last_temp is None and isinstance(body.get("samples"), list) and body["samples"]:
+        last_s = body["samples"][-1]
+        if isinstance(last_s, dict) and isinstance(last_s.get("readings"), list):
+            for r in last_s["readings"]:
+                if isinstance(r, dict) and isinstance(r.get("value"), (int, float)) and math.isfinite(r["value"]):
+                    last_temp = float(r["value"])
+                    break
+    elif last_temp is None and isinstance(body.get("readings"), list):
+        for r in body["readings"]:
+            if isinstance(r, dict) and isinstance(r.get("value"), (int, float)) and math.isfinite(r["value"]):
+                last_temp = float(r["value"])
+                break
+
+    ip_addr = str(body.get("ip")).strip() if body.get("ip") else _extract_client_ip(request)
+    _upsert_pending_device(
+        db,
+        mac_address=norm_mac,
+        hardware_id=str(body["hardware_id"]) if body.get("hardware_id") else None,
+        ip_address=ip_addr,
+        firmware_version=str(body["firmware"]) if body.get("firmware") else None,
+        last_reading=body.get("samples")[-1] if isinstance(body.get("samples"), list) and body["samples"] else body,
+        last_temperature=last_temp,
+        rssi=body["rssi"] if isinstance(body.get("rssi"), int) else None,
+    )
+    db.commit()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "status": "pending",
+            "mac_address": norm_mac,
+            "message": "Dispositivo guardado en lista de pendientes sin activar alarmas.",
+        },
+    )
 
 @app.post("/api/password-recovery/request")
 async def request_password_recovery(

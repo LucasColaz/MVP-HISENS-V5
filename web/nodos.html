@@ -6,15 +6,161 @@
   <title>HI-SENS – Nodos</title>
   <link rel="stylesheet" href="/web/styles.css" />
   <style>
-    /* Estilos específicos para esta página */
+    .page-header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .header-btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .header-btn-group .btn { width: auto; }
     .btn-notification {
       background-color: #ffc107; color: #333; border: none; font-weight: bold;
-      display: flex; align-items: center; gap: 8px; animation: pulse 2s infinite;
+      display: inline-flex; align-items: center; gap: 8px; animation: pulse 2s infinite;
     }
     @keyframes pulse {
       0% { box-shadow: 0 0 0 0 rgba(255, 193, 7, 0.7); }
       70% { box-shadow: 0 0 0 10px rgba(255, 193, 7, 0); }
       100% { box-shadow: 0 0 0 0 rgba(255, 193, 7, 0); }
+    }
+
+    /* Banner de Dispositivos Nuevos Detectados */
+    .pending-banner {
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      border-left: 5px solid #f59e0b;
+      border-radius: 8px;
+      padding: 16px 18px;
+      margin-bottom: 22px;
+      box-shadow: 0 2px 6px rgba(245, 158, 11, 0.12);
+    }
+    .pending-banner-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .pending-banner-header h2 {
+      margin: 0;
+      font-size: 1.08rem;
+      color: #92400e;
+    }
+    .pending-device-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 12px;
+    }
+    .pending-device-card {
+      background: #ffffff;
+      border: 1px solid #fde68a;
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pending-device-meta {
+      font-size: 0.88rem;
+      color: #475569;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+    }
+    .pending-device-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .pending-device-actions .btn {
+      width: auto;
+      padding: 6px 12px;
+      font-size: 0.85rem;
+    }
+
+    .node-card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .node-card-actions .btn {
+      width: auto;
+      padding: 6px 11px;
+      font-size: 0.84rem;
+    }
+    .btn-warning-soft { background: #fff3cd; color: #856404; border: 1px solid #ffeeba; }
+    .btn-warning-soft:hover { background: #ffe8a1; }
+    .btn-danger-soft { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+    .btn-danger-soft:hover { background: #f1b0b7; }
+    .btn-audit-soft { background: #e2e8f0; color: #1e293b; border: 1px solid #cbd5e1; }
+    .btn-audit-soft:hover { background: #cbd5e1; }
+
+    .node-hw-bar {
+      padding: 8px 20px;
+      background: #f8fafc;
+      border-bottom: 1px solid #eef2f7;
+      font-size: 0.86rem;
+      color: #475569;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 20px;
+    }
+    .node-diagnostics-line {
+      padding: 8px 20px;
+      margin: 0;
+      font-size: 0.85rem;
+      color: #64748b;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .status-retired { background: #e2e8f0; color: #475569; }
+    .node-message-banner {
+      padding: 10px 14px;
+      border-radius: 6px;
+      margin-bottom: 16px;
+      background: #e0f2fe;
+      color: #075985;
+      border: 1px solid #bae6fd;
+    }
+    .node-error {
+      color: #b91c1c;
+      background: #fee2e2;
+      border: 1px solid #fecaca;
+      padding: 8px 12px;
+      border-radius: 6px;
+      margin-bottom: 12px;
+      font-size: 0.9rem;
+    }
+    .audit-event-badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 12px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .ev-created { background: #d4edda; color: #155724; }
+    .ev-updated { background: #cce5ff; color: #004085; }
+    .ev-hardware_replaced { background: #fff3cd; color: #856404; }
+    .ev-retired { background: #f8d7da; color: #721c24; }
+    .sensor-draft-row {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr 1fr auto;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    @media (max-width: 680px) {
+      .sensor-draft-row { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -27,7 +173,7 @@
       <a href="/">Cerrar Sesión</a>
     </div>
   </header>
-  
+
   <nav class="nav-main">
     <a href="/panel">Inicio</a>
     <a href="/config" data-role="Admin">Configuración</a>
@@ -40,15 +186,34 @@
   <main>
     <div class="content-box">
       <div class="page-header-actions">
-        <h1>Gestión de Nodos (Hardware)</h1>
-        <button class="btn btn-notification hidden" id="incoming-nodes-btn">
-          Dispositivos Detectados (<span id="incoming-count">0</span>)
-        </button>
+        <h1>Gestión de Nodos y Hardware</h1>
+        <div class="header-btn-group">
+          <button type="button" class="btn btn-notification hidden" id="incoming-nodes-btn">
+            Dispositivos Detectados (<span id="incoming-count">0</span>)
+          </button>
+          <button type="button" class="btn btn-primary" id="new-node-btn">+ Nuevo Nodo</button>
+        </div>
       </div>
-      
+
+      <section id="pending-devices-banner" class="pending-banner hidden" aria-live="polite">
+        <div class="pending-banner-header">
+          <h2>Dispositivos Nuevos Detectados (<span id="pending-banner-count">0</span>)</h2>
+          <span style="font-size: 0.85rem; color: #78350f;">Placas ESP32-C6 sin asignar (no generan alarmas hasta aprobarse)</span>
+        </div>
+        <div id="pending-devices-list" class="pending-device-list"></div>
+      </section>
+
       <div class="nodos-toolbar">
         <div class="toolbar-group">
-          <label for="area-select">Filtrar por Área:</label>
+          <label for="status-filter-select">Estado del Nodo:</label>
+          <select id="status-filter-select" class="styled-select">
+            <option value="active">Activos</option>
+            <option value="retired">Dados de baja</option>
+            <option value="all">Todos</option>
+          </select>
+        </div>
+        <div class="toolbar-group">
+          <label for="area-select">Filtrar por Sector / Área:</label>
           <select id="area-select" class="styled-select"><option value="">Todas las Áreas</option></select>
         </div>
         <div class="toolbar-group">
@@ -56,94 +221,233 @@
           <select id="node-select" class="styled-select"><option value="">Todos los Nodos</option></select>
         </div>
         <div class="toolbar-group" style="flex-grow: 2;">
-          <label for="sensor-search">Buscar Sensor:</label>
-          <input type="search" id="sensor-search" class="styled-search" placeholder="ID, nombre, tipo...">
+          <label for="sensor-search">Buscar Sensor / Equipo:</label>
+          <input type="search" id="sensor-search" class="styled-search" placeholder="ID, equipo, MAC, sensor...">
         </div>
       </div>
 
-      <p id="node-message" class="hidden" role="status" aria-live="polite"></p>
+      <p id="node-message" class="node-message-banner hidden" role="status" aria-live="polite"></p>
       <div id="nodos-container"></div>
     </div>
   </main>
 
   <datalist id="areas-list"></datalist>
 
-  <div class="modal-backdrop hidden" id="discovery-backdrop"></div>
-  <div class="modal hidden" id="discovery-modal">
+  <!-- Modal Crear / Aprobar Nodo -->
+  <div class="modal-backdrop hidden" id="create-node-backdrop"></div>
+  <div class="modal hidden" id="create-node-modal" style="max-width: 640px;">
     <div class="modal-header">
-      <h2>Dispositivos Detectados</h2>
-      <button class="modal-close-btn" id="discovery-close">&times;</button>
+      <h2 id="create-node-title">Alta de Nodo</h2>
+      <button type="button" class="modal-close-btn" aria-label="Cerrar">&times;</button>
     </div>
-    <div class="modal-body" id="discovery-list-container"></div>
+    <div class="modal-body">
+      <p class="node-error hidden" role="alert" aria-live="polite"></p>
+      <form class="styled-form" id="create-node-form">
+        <input type="hidden" id="create-pending-id">
+        <div class="form-grid-2">
+          <div class="input-group">
+            <label for="create-node-name">Nombre del Equipo / Heladera *</label>
+            <input type="text" id="create-node-name" placeholder="Ej: Heladera Vacunas 1" required>
+          </div>
+          <div class="input-group">
+            <label for="create-node-id">ID de Nodo (opcional)</label>
+            <input type="text" id="create-node-id" placeholder="Ej: HEL-VAC-01 (auto si vacío)">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="input-group">
+            <label for="create-node-area">Sector / Área *</label>
+            <input type="text" id="create-node-area" list="areas-list" placeholder="Ej: Vacunatorio" required>
+          </div>
+          <div class="input-group">
+            <label for="create-node-mac">MAC Address de placa (ESP32-C6)</label>
+            <input type="text" id="create-node-mac" placeholder="AA:BB:CC:DD:EE:FF">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="input-group">
+            <label for="create-node-direccion">Ubicación / Sala</label>
+            <input type="text" id="create-node-direccion" placeholder="Ej: Ala Norte">
+          </div>
+          <div class="input-group">
+            <label for="create-node-piso">Piso</label>
+            <input type="text" id="create-node-piso" placeholder="Ej: PB">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="input-group">
+            <label for="create-node-min">Umbral Mínimo (°C)</label>
+            <input type="number" step="0.1" id="create-node-min" value="2">
+          </div>
+          <div class="input-group">
+            <label for="create-node-max">Umbral Máximo (°C)</label>
+            <input type="number" step="0.1" id="create-node-max" value="8">
+          </div>
+        </div>
+        <div class="input-group" style="margin-top: 8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <label style="margin:0;">Sensores asociados</label>
+            <button type="button" class="btn btn-secondary" id="add-sensor-draft-btn" style="width:auto; padding:4px 10px; font-size:0.82rem;">+ Sensor</button>
+          </div>
+          <div id="create-sensors-list"></div>
+        </div>
+      </form>
+    </div>
     <div class="modal-footer">
-      <button class="btn btn-secondary" id="discovery-cancel">Cerrar</button>
+      <button type="button" class="btn btn-secondary">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="create-node-save" style="width:auto;">Crear y Generar API Key</button>
     </div>
   </div>
 
+  <!-- Modal Editar Nodo -->
   <div class="modal-backdrop hidden" id="edit-node-backdrop"></div>
   <div class="modal hidden" id="edit-node-modal">
     <div class="modal-header">
-      <h2><span id="edit-node-action-label">Editar Nodo:</span> <span id="edit-node-id-display"></span></h2>
-      <button class="modal-close-btn" id="edit-node-close">&times;</button>
+      <h2>Editar Nodo: <span id="edit-node-id-display"></span></h2>
+      <button type="button" class="modal-close-btn" aria-label="Cerrar">&times;</button>
     </div>
     <div class="modal-body">
       <p class="node-error hidden" role="alert" aria-live="polite"></p>
       <form class="styled-form">
         <input type="hidden" id="edit-node-id-hidden">
         <div class="input-group">
-          <label>Área (Obligatorio para activar)</label>
+          <label for="edit-node-name">Nombre del Equipo / Heladera</label>
+          <input type="text" id="edit-node-name" placeholder="Ej: Heladera Vacunas 1">
+        </div>
+        <div class="input-group">
+          <label for="edit-node-area">Sector / Área *</label>
           <input type="text" id="edit-node-area" list="areas-list" placeholder="Ej: Laboratorio">
         </div>
         <div class="form-grid-2">
-            <div class="input-group">
-              <label>Dirección</label>
-              <input type="text" id="edit-node-direccion">
-            </div>
-            <div class="input-group">
-              <label>Piso</label>
-              <input type="text" id="edit-node-piso">
-            </div>
+          <div class="input-group">
+            <label for="edit-node-direccion">Ubicación / Sala</label>
+            <input type="text" id="edit-node-direccion">
+          </div>
+          <div class="input-group">
+            <label for="edit-node-piso">Piso</label>
+            <input type="text" id="edit-node-piso">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="input-group">
+            <label for="edit-node-min">Umbral Mínimo (°C)</label>
+            <input type="number" step="0.1" id="edit-node-min">
+          </div>
+          <div class="input-group">
+            <label for="edit-node-max">Umbral Máximo (°C)</label>
+            <input type="number" step="0.1" id="edit-node-max">
+          </div>
+        </div>
+        <div class="input-group-checkbox">
+          <input type="checkbox" id="edit-node-apply-thresholds">
+          <label for="edit-node-apply-thresholds">Aplicar estos umbrales a todos los sensores del nodo</label>
         </div>
       </form>
     </div>
-    <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
-      <div style="display:flex; gap:5px;">
-          <button class="btn btn-danger" id="edit-node-disable" style="background:#dc3545; color:white;">Deshabilitar</button>
-          <button class="btn" id="edit-node-replace" style="background:#ffc107; color:#333;">Reemplazar</button>
-      </div>
-      <div style="display:flex; gap:10px;">
-          <button class="btn btn-secondary" id="edit-node-cancel">Cancelar</button>
-          <button class="btn btn-primary" id="edit-node-save">Guardar</button>
-      </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="edit-node-cancel">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="edit-node-save" style="width:auto;">Guardar</button>
     </div>
   </div>
 
+  <!-- Modal Reemplazar Hardware -->
   <div class="modal-backdrop hidden" id="replace-backdrop"></div>
-  <div class="modal hidden" id="replace-modal">
+  <div class="modal hidden" id="replace-modal" style="max-width: 560px;">
     <div class="modal-header">
-      <h2>Reemplazar Hardware</h2>
-      <button class="modal-close-btn" id="replace-close">&times;</button>
+      <h2>Reemplazar Hardware (ESP32-C6)</h2>
+      <button type="button" class="modal-close-btn" aria-label="Cerrar">&times;</button>
     </div>
     <div class="modal-body">
       <p class="node-error hidden" role="alert" aria-live="polite"></p>
-      <p>Vas a reemplazar el nodo <strong id="replace-old-id"></strong>.</p>
-      <p style="font-size:0.9em; color:#666;">Se trasladarán los sensores conservando su historial. Luego deberá autorizar el dispositivo nuevo.</p>
-      <div class="input-group" style="margin-top:20px;">
-        <label>Selecciona Nuevo Dispositivo (Pendiente)</label>
-        <select id="replace-new-select" class="styled-select"><option>Cargando...</option></select>
-      </div>
+      <p style="font-size:0.92rem; color:#475569; margin-top:0;">
+        Se revocará la placa anterior y se asociará el nuevo hardware manteniendo intactos el
+        <strong>node_id</strong>, los umbrales y todo el historial de mediciones.
+      </p>
+      <form class="styled-form">
+        <div class="input-group" id="replace-target-node-group">
+          <label for="replace-target-node-select">Nodo a reemplazar *</label>
+          <select id="replace-target-node-select" class="styled-select"></select>
+        </div>
+        <div class="input-group">
+          <label for="replace-pending-select">Seleccionar placa detectada (Pendientes)</label>
+          <select id="replace-pending-select" class="styled-select"></select>
+        </div>
+        <div class="input-group">
+          <label for="replace-manual-mac">O ingresar nueva MAC Address manualmente</label>
+          <input type="text" id="replace-manual-mac" placeholder="CC:DD:EE:FF:00:11">
+        </div>
+        <div class="input-group">
+          <label for="replace-reason">Motivo del reemplazo *</label>
+          <input type="text" id="replace-reason" placeholder="Ej: Falla de placa o sensor / Mantenimiento" required>
+        </div>
+      </form>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-secondary" id="replace-cancel">Cancelar</button>
-      <button class="btn btn-primary" id="replace-confirm" style="background:#ffc107; color:#000;">Confirmar Cambio</button>
+      <button type="button" class="btn btn-secondary" id="replace-cancel">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="replace-confirm" style="width:auto; background:#ffc107; border-color:#ffc107; color:#000;">Confirmar Reemplazo</button>
     </div>
   </div>
 
+  <!-- Modal Confirmar Baja Lógica -->
+  <div class="modal-backdrop hidden" id="retire-backdrop"></div>
+  <div class="modal hidden" id="retire-modal">
+    <div class="modal-header">
+      <h2>Dar de baja Nodo</h2>
+      <button type="button" class="modal-close-btn" aria-label="Cerrar">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p class="node-error hidden" role="alert" aria-live="polite"></p>
+      <input type="hidden" id="retire-node-id">
+      <p>¿Confirmás dar de baja el nodo <strong id="retire-node-label"></strong>?</p>
+      <p style="font-size:0.9rem; color:#475569;">
+        Esta acción es una <strong>baja lógica segura</strong>: se revocará su hardware y dejarán de enviarse alertas de desconexión,
+        pero <strong>todo su historial de mediciones se conservará intacto</strong> para consultar y exportar en la pestaña <em>Registros</em>.
+      </p>
+      <div class="input-group">
+        <label for="retire-reason">Motivo de la baja (opcional)</label>
+        <input type="text" id="retire-reason" placeholder="Ej: Equipo fuera de servicio">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary">Cancelar</button>
+      <button type="button" class="btn btn-danger" id="retire-confirm-btn" style="background:#dc3545; color:white; width:auto;">Confirmar Baja</button>
+    </div>
+  </div>
+
+  <!-- Modal Historial de Cambios / Auditoría del Nodo -->
+  <div class="modal-backdrop hidden" id="audit-backdrop"></div>
+  <div class="modal hidden large" id="audit-modal" style="max-width: 820px; height: auto; max-height: 82vh;">
+    <div class="modal-header">
+      <h2>Historial de Cambios / Auditoría: <span id="audit-node-id"></span></h2>
+      <button type="button" class="modal-close-btn" aria-label="Cerrar">&times;</button>
+    </div>
+    <div class="modal-body" style="overflow-y:auto;">
+      <p class="node-error hidden" role="alert" aria-live="polite"></p>
+      <table class="styled-table">
+        <thead>
+          <tr>
+            <th>Fecha y Hora</th>
+            <th>Usuario</th>
+            <th>Evento</th>
+            <th>Detalle</th>
+          </tr>
+        </thead>
+        <tbody id="audit-events-body">
+          <tr><td colspan="4" style="text-align:center;">Cargando auditoría...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary">Cerrar</button>
+    </div>
+  </div>
+
+  <!-- Modal Configurar Sensor -->
   <div class="modal-backdrop hidden" id="config-modal-backdrop"></div>
   <div class="modal hidden" id="config-modal">
     <div class="modal-header">
       <h2 id="modal-title">Configurar Sensor</h2>
-      <button class="modal-close-btn" id="modal-close-btn">&times;</button>
+      <button type="button" class="modal-close-btn" id="modal-close-btn" aria-label="Cerrar">&times;</button>
     </div>
     <div class="modal-body">
       <p class="node-error hidden" role="alert" aria-live="polite"></p>
@@ -172,14 +476,13 @@
         </div>
       </form>
     </div>
-    <div class="modal-footer" style="display: flex; justify-content: space-between;">
-      <div style="display:flex; gap:10px;">
-        <button class="btn btn-secondary" id="modal-cancel-btn">Cancelar</button>
-        <button class="btn btn-primary" id="modal-save-btn">Guardar</button>
-      </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="modal-cancel-btn">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="modal-save-btn" style="width:auto;">Guardar</button>
     </div>
   </div>
-  
+
+  <!-- Modal Credencial API Key -->
   <div class="modal-backdrop hidden" id="device-key-backdrop"></div>
   <div class="modal hidden" id="device-key-modal" role="dialog" aria-modal="true" aria-labelledby="device-key-title">
     <div class="modal-header">
@@ -187,8 +490,8 @@
       <button type="button" class="modal-close-btn" aria-label="Cerrar">&times;</button>
     </div>
     <div class="modal-body">
-      <p>Dispositivo: <strong id="device-key-id"></strong></p>
-      <p><strong>Se muestra una sola vez</strong>. Copie y guarde esta API key; no podrá recuperarse al cerrar este modal.</p>
+      <p>Nodo: <strong id="device-key-id"></strong></p>
+      <p><strong>Se muestra una sola vez</strong>. Copie y guarde esta API key en el ESP32-C6 (`SETKEY`); no podrá recuperarse al cerrar este modal.</p>
       <div class="input-group">
         <label for="device-api-key">API key</label>
         <input type="text" id="device-api-key" readonly autocomplete="off" spellcheck="false">
@@ -197,7 +500,7 @@
       <p class="node-error hidden" role="alert" aria-live="polite"></p>
     </div>
     <div class="modal-footer">
-      <button type="button" class="btn btn-primary" id="device-key-copy">Copiar</button>
+      <button type="button" class="btn btn-primary" id="device-key-copy" style="width:auto;">Copiar</button>
       <button type="button" class="btn btn-secondary">Cerrar</button>
     </div>
   </div>

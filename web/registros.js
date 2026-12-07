@@ -231,12 +231,12 @@ async function cargarNodosYSensores() {
   showMedError("");
   const select = document.getElementById("med-node-select");
   try {
-    const res = await fetchWithToken("/api/nodos/all");
+    const res = await fetchWithToken("/api/nodes");
     const data = await res.json().catch(() => null);
     checkResponse(res, data);
     if (!Array.isArray(data)) throw new Error("Respuesta inválida");
 
-    nodesCache = data;
+    nodesCache = data.filter(n => (n.status || "").toLowerCase() !== "pending" && n.estado !== "PENDING");
     nodesLoaded = true;
     select.replaceChildren();
 
@@ -251,7 +251,10 @@ async function cargarNodosYSensores() {
 
     nodesCache.forEach(node => {
       const location = [node.area, node.direccion, node.piso].filter(Boolean).join(" - ");
-      const label = location ? `${node.id} — ${location}` : node.id;
+      const displayName = node.nombre_equipo ? `${node.nombre_equipo} [${node.id}]` : node.id;
+      const isRetired = node.status === "retired" || node.is_active === false || ["RETIRED", "DISABLED"].includes(node.estado);
+      const retiredTag = isRetired ? " [Dado de baja]" : "";
+      const label = location ? `${displayName} — ${location}${retiredTag}` : `${displayName}${retiredTag}`;
       select.add(new Option(label, node.id));
     });
 
@@ -281,9 +284,11 @@ function renderNodeMetaAndSensors() {
   }
 
   const location = [node.area, node.direccion, node.piso].filter(Boolean).join(" · ") || "Sin ubicación";
+  const isRetired = node.status === "retired" || node.is_active === false || ["RETIRED", "DISABLED"].includes(node.estado);
+  const badgeText = isRetired ? "DADO DE BAJA" : (node.estado || "ACTIVO");
   const badge = document.createElement("span");
-  badge.className = `status-badge ${node.estado === "ACTIVE" ? "status-ok" : node.estado === "PENDING" ? "status-warn" : "status-alarm"}`;
-  badge.textContent = node.estado || "DESCONOCIDO";
+  badge.className = `status-badge ${!isRetired && node.estado === "ACTIVE" ? "status-ok" : node.estado === "PENDING" ? "status-warn" : "status-alarm"}`;
+  badge.textContent = badgeText;
 
   const locSpan = document.createElement("span");
   locSpan.textContent = `📍 ${location}`;

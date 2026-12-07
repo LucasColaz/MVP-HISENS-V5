@@ -42,6 +42,8 @@ async function iniciarDashboard() {
 }
 
 function nodoActivo(nodo) {
+  if (nodo.is_active === false) return false;
+  if (nodo.status) return nodo.status === "active";
   return nodo.estado == null ? nodo.area !== "Pendiente" : nodo.estado === "ACTIVE";
 }
 
@@ -555,7 +557,7 @@ function cerrarModalGrafico() {
 async function cargarConfiguracionDesdeAPI() {
   try {
     const [cRes, eRes] = await Promise.all([
-      fetchWithToken("/api/nodos/all"),
+      fetchWithToken("/api/nodes?status=active"),
       fetchWithToken("/api/sensores/estado-actual")
     ]);
     if (!cRes.ok) throw new Error(`Configuración de nodos: HTTP ${cRes.status}`);
