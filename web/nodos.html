@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>HI-SENS – Nodos</title>
-  <link rel="stylesheet" href="/web/styles.css?v=3" />
+  <link rel="stylesheet" href="/web/styles.css?v=4" />
   <style>
     .page-header-actions {
       display: flex;
@@ -432,7 +432,8 @@
     </div>
     <div class="modal-body" style="overflow-y:auto;">
       <p class="node-error hidden" role="alert" aria-live="polite"></p>
-      <table class="styled-table">
+      <div class="table-responsive" tabindex="0" role="region" aria-label="Tabla desplazable">
+        <table class="styled-table">
         <thead>
           <tr>
             <th>Fecha y Hora</th>
@@ -445,6 +446,7 @@
           <tr><td colspan="4" style="text-align:center;">Cargando auditoría...</td></tr>
         </tbody>
       </table>
+      </div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-secondary">Cerrar</button>
@@ -515,6 +517,6 @@
   </div>
 
   <script src="/web/auth-nav.js?v=2"></script>
-  <script src="/web/nodos.js"></script>
+  <script src="/web/nodos.js?v=4"></script>
 </body>
 </html>

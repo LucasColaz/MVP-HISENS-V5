@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>HI-SENS – Alarmas</title>
-  <link rel="stylesheet" href="/web/styles.css?v=3" />
+  <link rel="stylesheet" href="/web/styles.css?v=4" />
 </head>
 <body>
 
@@ -72,7 +72,8 @@
       <div class="tab-content">
 
         <div class="tab-pane active" id="tab-alarmas">
-          <table class="styled-table">
+          <div class="table-responsive" tabindex="0" role="region" aria-label="Tabla desplazable">
+            <table class="styled-table">
             <thead>
               <tr>
                 <th>Fecha y Hora</th>
@@ -85,10 +86,12 @@
               <tr><td colspan="4" style="text-align: center;">Cargando...</td></tr>
             </tbody>
           </table>
+          </div>
         </div>
 
         <div class="tab-pane" id="tab-conexiones">
-          <table class="styled-table">
+          <div class="table-responsive" tabindex="0" role="region" aria-label="Tabla desplazable">
+            <table class="styled-table">
             <thead>
               <tr>
                 <th>Fecha y Hora</th>
@@ -101,6 +104,7 @@
               <tr><td colspan="4" style="text-align: center;">Cargando...</td></tr>
             </tbody>
           </table>
+          </div>
         </div>
 
       </div> 

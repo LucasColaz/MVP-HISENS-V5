@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HI-SENS – Registros</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <link rel="stylesheet" href="/web/styles.css?v=3" />
+  <link rel="stylesheet" href="/web/styles.css?v=4" />
   <style>
     /* Estilos específicos para la barra de filtros y pestañas */
 
@@ -35,7 +35,8 @@
       margin-bottom: 14px;
     }
     .med-node-selector {
-      min-width: 280px;
+      min-width: 0;
+      max-width: 100%;
       flex: 1 1 320px;
     }
     .med-node-selector label {
@@ -131,7 +132,6 @@
       min-width: 0;
     }
     .med-panel h3 { margin: 0 0 12px 0; font-size: 1.05rem; color: #1e293b; }
-    .med-table-wrap { overflow-x: auto; }
     .med-table-wrap .styled-table { margin: 0; min-width: 520px; }
 
     .temp-normal { color: #155724; font-weight: 700; }
@@ -151,12 +151,13 @@
     }
     .med-pagination-controls { display: flex; align-items: center; gap: 8px; }
     .med-pagination-controls .btn { width: auto; padding: 6px 12px; font-size: 0.88rem; }
+    .med-chart-box canvas { max-width: 100%; }
     .med-chart-box { position: relative; height: 380px; width: 100%; }
     .med-error-msg { color: #b91c1c; background: #fee2e2; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; }
 
     @media (max-width: 1024px) {
       .med-split-layout { grid-template-columns: 1fr; }
-      .med-summary-grid { grid-template-columns: repeat(2, minmax(130px, 1fr)); }
+      .med-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
 </head>
@@ -220,7 +221,7 @@
           <button class="btn btn-secondary" id="btn-export" style="background-color: #28a745; color: white;">Exportar CSV</button>
         </div>
 
-        <div class="table-container">
+        <div class="table-container table-responsive" tabindex="0" role="region" aria-label="Historial desplazable">
           <table class="styled-table" id="logs-table">
             <thead>
               <tr id="table-headers">
@@ -307,7 +308,7 @@
         <div class="med-split-layout">
           <div class="med-panel">
             <h3>Registro Histórico de Mediciones</h3>
-            <div class="med-table-wrap">
+            <div class="med-table-wrap table-responsive" tabindex="0" role="region" aria-label="Mediciones desplazables">
               <table class="styled-table">
                 <thead>
                   <tr>

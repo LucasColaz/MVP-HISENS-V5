@@ -114,6 +114,15 @@ function switchMainTab() {
     cargarRegistros();
 }
 
+function setTableHeaders(headersEl, titles) {
+    const cells = titles.map(title => {
+        const th = document.createElement("th");
+        th.textContent = title;
+        return th;
+    });
+    headersEl.replaceChildren(...cells);
+}
+
 function updateUIForTab() {
     const label = document.getElementById("dynamic-filter-label");
     const input = document.getElementById("filter-dynamic");
@@ -124,15 +133,15 @@ function updateUIForTab() {
     if (currentTab === 'alarmas' || currentTab === 'conexiones') {
         label.textContent = "ID Sensor (Opcional):";
         input.placeholder = "Ej: LAB-T1";
-        headers.innerHTML = `<th>Fecha/Hora</th><th>Tipo</th><th>Sensor</th><th>Detalle</th>`;
+        setTableHeaders(headers, ["Fecha/Hora", "Tipo", "Sensor", "Detalle"]);
     } else if (currentTab === 'auditoria') {
         label.textContent = "Usuario (Opcional):";
         input.placeholder = "Ej: admin";
-        headers.innerHTML = `<th>Fecha/Hora</th><th>Acción</th><th>Usuario</th><th>Detalle</th>`;
+        setTableHeaders(headers, ["Fecha/Hora", "Acción", "Usuario", "Detalle"]);
     } else if (currentTab === 'accesos') {
         label.textContent = "Usuario (Opcional):";
         input.placeholder = "Ej: admin";
-        headers.innerHTML = `<th>Fecha/Hora</th><th>Resultado</th><th>Usuario</th><th>IP / Detalle</th>`;
+        setTableHeaders(headers, ["Fecha/Hora", "Resultado", "Usuario", "IP / Detalle"]);
     }
 }
 

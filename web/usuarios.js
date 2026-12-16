@@ -336,7 +336,9 @@ document.addEventListener("DOMContentLoaded", () => {
         } else cell.textContent = value;
         row.appendChild(cell);
       });
-      const actions = document.createElement("td");
+      const actionsCell = document.createElement("td");
+      const actions = document.createElement("div");
+      actions.className = "table-actions";
       [["Editar", "edit-user-btn"], ...(user.username === currentUsername ? [] : [["Borrar", "action-delete"]])].forEach(([label, className]) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -345,7 +347,8 @@ document.addEventListener("DOMContentLoaded", () => {
         button.textContent = label;
         actions.appendChild(button);
       });
-      row.appendChild(actions);
+      actionsCell.appendChild(actions);
+      row.appendChild(actionsCell);
       tableBody.appendChild(row);
     });
   }

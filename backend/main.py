@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Depends, status, Request, Header, Ba
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, Boolean, ForeignKey, text, DateTime, Text, func, PrimaryKeyConstraint, UniqueConstraint, CheckConstraint, Index, desc, inspect, or_
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Session, joinedload
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError 
-from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator, AliasChoices
+from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator, model_validator, AliasChoices
 from typing import List, Optional, Annotated, Literal, Any
 import datetime
 from datetime import timedelta
@@ -401,6 +401,13 @@ class ReadingIn(BaseModel):
     value: float | None = None
     status: Literal["OK", "SENSOR_DISCONNECTED", "INVALID_READING"]
 
+    @field_validator("value", mode="before")
+    @classmethod
+    def reject_boolean_value(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("El valor numérico no puede ser booleano")
+        return v
+
     @model_validator(mode="after")
     def normalize_identity(self):
         if self.sensor_id is None:
@@ -428,12 +435,12 @@ class TelemetrySampleIn(BaseModel):
         return readings
 
 class TelemetryBatchRequest(BaseModel):
-    firmware: str
-    uptime: int | None = None
-    reset_reason: str | None = None
-    mac_address: str | None = None
-    hardware_id: str | None = None
-    rssi: int | None = None
+    firmware: str = Field(..., min_length=1, max_length=64)
+    uptime: int | None = Field(default=None, ge=0)
+    reset_reason: str | None = Field(default=None, max_length=64)
+    mac_address: str | None = Field(default=None, max_length=64)
+    hardware_id: str | None = Field(default=None, max_length=64)
+    rssi: int | None = Field(default=None, ge=-150, le=50)
     samples: list[TelemetrySampleIn] = Field(min_length=1, max_length=60)
 
 class RejectedSequence(BaseModel):
@@ -484,23 +491,25 @@ class TokenResponse(BaseModel):
     must_reset: bool = False
     rol: str 
 
+UserRole = Literal["Admin", "Supervisor", "Tecnico", "Visitante"]
+
 class PasswordChangeRequest(BaseModel):
-    new_password: str
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 class UserCreateRequest(BaseModel):
-    username: str
-    nombre_completo: str
-    email: str
-    rol: str
-    puesto: Optional[str] = None
-    password: str 
+    username: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    nombre_completo: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    rol: UserRole
+    puesto: Optional[str] = Field(default=None, max_length=120)
+    password: str = Field(..., min_length=8, max_length=128)
     suscripciones: List[str] = Field(default_factory=list)
 
 class UserUpdateRequest(BaseModel):
-    nombre_completo: str
-    email: str
-    rol: str
-    puesto: Optional[str] = None
+    nombre_completo: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    rol: UserRole
+    puesto: Optional[str] = Field(default=None, max_length=120)
     suscripciones: List[str] = Field(default_factory=list)
 
 class UserDeleteRequest(BaseModel):
@@ -559,18 +568,18 @@ class EventoLog(BaseModel):
     class Config: from_attributes = True
 
 class ConfiguracionUpdate(BaseModel):
-    timeout_desconexion: int
-    silencio_alarmas: int
+    timeout_desconexion: int = Field(..., ge=1, le=86400)
+    silencio_alarmas: int = Field(..., ge=0, le=86400)
     sonido_alarma: bool
-    sesion_inactividad: int
-    retencion_conexiones: int
-    retencion_auditoria: int
-    retencion_accesos: int
-    smtp_host: Optional[str] = None
-    smtp_port: Optional[int] = None
-    smtp_user: Optional[str] = None
-    smtp_pass: Optional[str] = None
-    smtp_from: Optional[str] = None
+    sesion_inactividad: int = Field(..., ge=0, le=1440)
+    retencion_conexiones: int = Field(..., ge=1, le=3650)
+    retencion_auditoria: int = Field(..., ge=1, le=3650)
+    retencion_accesos: int = Field(..., ge=1, le=3650)
+    smtp_host: Optional[str] = Field(default=None, max_length=255)
+    smtp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    smtp_user: Optional[str] = Field(default=None, max_length=255)
+    smtp_pass: Optional[str] = Field(default=None, max_length=255)
+    smtp_from: Optional[str] = Field(default=None, max_length=255)
     smtp_tls: bool = False
 
 class ConfiguracionGet(ConfiguracionUpdate):
@@ -581,8 +590,8 @@ class RecoveryRequest(BaseModel):
     email: EmailStr
 
 class RecoveryReset(BaseModel):
-    token: str
-    new_password: str
+    token: str = Field(..., min_length=1, max_length=2048)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 # --- 5. Funciones Auxiliares ---
 def create_recovery_token(email: str):
@@ -789,14 +798,15 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)], db: Se
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
-        if username is None: raise creds_exc
+        scope = payload.get("scope")
+        if username is None or scope not in (None, "access"): raise creds_exc
     except InvalidTokenError: raise creds_exc
     user = get_user(db, username)
     if user is None: raise creds_exc
     return user
 
 async def get_current_active_user(current_user: Annotated[User, Depends(get_current_user)]):
-    if not current_user.activo: raise HTTPException(400, "Usuario inactivo")
+    if not current_user.activo or current_user.rol == "System": raise HTTPException(400, "Usuario inactivo")
     return current_user
 
 async def get_current_tecnico_user(current_user: Annotated[User, Depends(get_current_active_user)]):
@@ -977,7 +987,25 @@ async def ejecutar_limpieza_diaria():
 
 # --- 6. Inicialización App ---
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-app = FastAPI(title="HI-SENS API")
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "false").strip().lower() in ("1", "true", "yes")
+app = FastAPI(
+    title="HI-SENS API",
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url="/redoc" if ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 WEB_PAGE_ROUTES = {
     "/": "login.html",
@@ -1092,7 +1120,7 @@ def seed_database(db: Session):
             hashed_password="!",
 
             rol="System",
-            activo=True,
+            activo=False,
             force_password_change=False,
         )
 
@@ -1220,7 +1248,7 @@ def read_users_me(current_user: Annotated[User, Depends(get_current_active_user)
 @app.post("/api/token", response_model=TokenResponse)
 async def login(request: Request, form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: Session = Depends(get_db)):
     user = get_user(db, form_data.username)
-    if not user or not user.activo or not verify_and_upgrade_password(user, form_data.password, db):
+    if not user or not user.activo or user.rol == "System" or not verify_and_upgrade_password(user, form_data.password, db):
         try:
             ip = request.client.host if request.client else "Desconocida"
             db.add(Evento(tipo_evento="LOGIN_FALLIDO", username=form_data.username if user else None, detalle=f"IP: {ip}"))
@@ -1811,7 +1839,7 @@ def get_node_events(
 
 
 @app.post("/api/nodos/crear")
-def create_node(d: NodoCreate, u: Annotated[User, Depends(get_current_supervisor_user)], db: Session = Depends(get_db)):
+def create_node(d: NodoCreate, u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db)):
     if db.query(Nodo).filter(Nodo.id == d.id).first():
         raise HTTPException(400, "Existe")
     db.add(Nodo(id=d.id, nombre_equipo=d.id, area=d.area, direccion=d.direccion, piso=d.piso))
@@ -1822,7 +1850,7 @@ def create_node(d: NodoCreate, u: Annotated[User, Depends(get_current_supervisor
 
 
 @app.put("/api/nodos/editar/{nid}")
-def update_node(nid: str, d: NodoUpdate, u: Annotated[User, Depends(get_current_supervisor_user)], db: Session = Depends(get_db)):
+def update_node(nid: str, d: NodoUpdate, u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db)):
     n = db.query(Nodo).filter(Nodo.id == nid).first()
     if not n:
         raise HTTPException(404)
@@ -1839,7 +1867,7 @@ def update_node(nid: str, d: NodoUpdate, u: Annotated[User, Depends(get_current_
             "piso": n.piso, "bateria": n.bateria}
 
 @app.post("/api/sensores/crear")
-def create_sensor(d: SensorCreate, u: Annotated[User, Depends(get_current_supervisor_user)], db: Session = Depends(get_db)):
+def create_sensor(d: SensorCreate, u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db)):
     if db.query(Sensor).filter(Sensor.id==d.id).first(): raise HTTPException(400, "Existe")
     # [NUEVO] Guardamos la Unidad
     db.add(Sensor(id=d.id, id_nodo=d.id_nodo, nombre_tarjeta=d.nombre_tarjeta, tipo=d.tipo, unidad=d.unidad, limite_alto=30, limite_bajo=0))
@@ -1849,8 +1877,16 @@ def create_sensor(d: SensorCreate, u: Annotated[User, Depends(get_current_superv
 
 @app.post("/api/sensor/config/{sid}")
 def update_sensor(sid: str, c: SensorConfig, u: Annotated[User, Depends(get_current_supervisor_user)], db: Session = Depends(get_db)):
-    s = db.query(Sensor).filter(Sensor.id==sid).first()
-    if not s: raise HTTPException(404)
+    s = db.query(Sensor).options(joinedload(Sensor.nodo)).filter(Sensor.id == sid).first()
+    if not s:
+        raise HTTPException(404, "Sensor no encontrado")
+    if not s.nodo or not s.nodo.is_active or s.nodo.estado in ("RETIRED", "DISABLED"):
+        raise HTTPException(409, "No se puede configurar un sensor de un nodo dado de baja")
+    if u.rol != "Admin" and s.nodo.area not in [sub.area for sub in u.suscripciones]:
+        raise HTTPException(403, "Permisos insuficientes")
+    _validate_thresholds(c.limite_bajo, c.limite_alto)
+    if not math.isfinite(c.hysteresis):
+        raise HTTPException(400, "Histéresis inválida")
     s.limite_alto, s.limite_bajo, s.visible = c.limite_alto, c.limite_bajo, c.visible
     s.alarm_delay_seconds, s.hysteresis = c.alarm_delay_seconds, c.hysteresis
     db.add(Evento(tipo_evento="CAMBIO_LIMITE", username=u.username, detalle=f"Sensor {sid} configurado"))
@@ -1905,36 +1941,80 @@ def get_hist(sid: str, u: Annotated[User, Depends(get_current_active_user)], db:
     t = datetime.datetime.now(datetime.timezone.utc) - timedelta(hours=1)
     return db.query(Lectura).filter(Lectura.id_sensor==sid, Lectura.ts >= t).order_by(Lectura.ts.asc()).all()
 
+def _csv_safe(value: Any) -> str:
+    text_val = "" if value is None else str(value)
+    if text_val and text_val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text_val}"
+    return text_val
+
+
+def _apply_evento_date_filters(q, desde: Optional[str], hasta: Optional[str]):
+    start_dt, _ = _parse_history_date(desde, is_end=False)
+    end_dt, end_is_date_only = _parse_history_date(hasta, is_end=True)
+    if start_dt is not None:
+        q = q.filter(Evento.ts >= start_dt)
+    if end_dt is not None:
+        if end_is_date_only:
+            q = q.filter(Evento.ts < end_dt)
+        else:
+            q = q.filter(Evento.ts <= end_dt)
+    return q
+
+
+def _filter_evento_by_user_areas(db: Session, q, u: User):
+    if u.rol == "Admin":
+        return q, True
+    areas_permitidas = [sub.area for sub in u.suscripciones]
+    if not areas_permitidas:
+        return q, False
+    allowed_sensor_ids = db.query(Sensor.id).join(Sensor.nodo).filter(Nodo.area.in_(areas_permitidas))
+    return q.filter(Evento.id_sensor.in_(allowed_sensor_ids)), True
+
+
 @app.get("/api/logs/accesos", response_model=List[EventoLog])
 def logs_acc(u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db), desde: Optional[str]=None, hasta: Optional[str]=None, username: Optional[str]=None):
-    q = db.query(Evento).filter(Evento.tipo_evento.in_(["LOGIN_EXITOSO", "LOGIN_FALLIDO"]))
-    if desde: q = q.filter(Evento.ts >= desde)
-    if hasta: q = q.filter(Evento.ts < datetime.datetime.fromisoformat(hasta) + timedelta(days=1))
+    q = _apply_evento_date_filters(
+        db.query(Evento).filter(Evento.tipo_evento.in_(["LOGIN_EXITOSO", "LOGIN_FALLIDO"])),
+        desde,
+        hasta,
+    )
     if username and username != "todos": q = q.filter(Evento.username == username)
     return q.order_by(Evento.ts.desc()).limit(200).all()
 
 @app.get("/api/logs/auditoria", response_model=List[EventoLog])
 def logs_audit(u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db), desde: Optional[str]=None, hasta: Optional[str]=None, username: Optional[str]=None, sensor_id: Optional[str]=None):
-    q = db.query(Evento).filter(Evento.tipo_evento.notin_(["LOGIN_EXITOSO", "LOGIN_FALLIDO", "ALARMA_ALTA", "ALARMA_BAJA", "ALARMA_RECUPERADA", "DESCONECTADO", "RECONECTADO"]))
-    if desde: q = q.filter(Evento.ts >= desde)
-    if hasta: q = q.filter(Evento.ts < datetime.datetime.fromisoformat(hasta) + timedelta(days=1))
+    q = _apply_evento_date_filters(
+        db.query(Evento).filter(Evento.tipo_evento.notin_(["LOGIN_EXITOSO", "LOGIN_FALLIDO", "ALARMA_ALTA", "ALARMA_BAJA", "ALARMA_RECUPERADA", "DESCONECTADO", "RECONECTADO"])),
+        desde,
+        hasta,
+    )
     if username and username != "todos": q = q.filter(Evento.username == username)
     if sensor_id and sensor_id != "todos": q = q.filter(Evento.id_sensor == sensor_id)
     return q.order_by(Evento.ts.desc()).limit(200).all()
 
 @app.get("/api/logs/alarmas", response_model=List[EventoLog])
 def logs_alarm(u: Annotated[User, Depends(get_current_tecnico_user)], db: Session = Depends(get_db), desde: Optional[str]=None, hasta: Optional[str]=None, sensor_id: Optional[str]=None):
-    q = db.query(Evento).filter(Evento.tipo_evento.in_(["ALARMA_ALTA", "ALARMA_BAJA", "ALARMA_RECUPERADA"]))
-    if desde: q = q.filter(Evento.ts >= desde)
-    if hasta: q = q.filter(Evento.ts < datetime.datetime.fromisoformat(hasta) + timedelta(days=1))
+    q = _apply_evento_date_filters(
+        db.query(Evento).filter(Evento.tipo_evento.in_(["ALARMA_ALTA", "ALARMA_BAJA", "ALARMA_RECUPERADA"])),
+        desde,
+        hasta,
+    )
+    q, has_access = _filter_evento_by_user_areas(db, q, u)
+    if not has_access:
+        return []
     if sensor_id and sensor_id != "todos": q = q.filter(Evento.id_sensor == sensor_id)
     return q.order_by(Evento.ts.desc()).limit(200).all()
 
 @app.get("/api/logs/conexiones", response_model=List[EventoLog])
 def logs_conn(u: Annotated[User, Depends(get_current_tecnico_user)], db: Session = Depends(get_db), desde: Optional[str]=None, hasta: Optional[str]=None, sensor_id: Optional[str]=None):
-    q = db.query(Evento).filter(Evento.tipo_evento.in_(["DESCONECTADO", "RECONECTADO"]))
-    if desde: q = q.filter(Evento.ts >= desde)
-    if hasta: q = q.filter(Evento.ts < datetime.datetime.fromisoformat(hasta) + timedelta(days=1))
+    q = _apply_evento_date_filters(
+        db.query(Evento).filter(Evento.tipo_evento.in_(["DESCONECTADO", "RECONECTADO"])),
+        desde,
+        hasta,
+    )
+    q, has_access = _filter_evento_by_user_areas(db, q, u)
+    if not has_access:
+        return []
     if sensor_id and sensor_id != "todos": q = q.filter(Evento.id_sensor == sensor_id)
     return q.order_by(Evento.ts.desc()).limit(200).all()
 
@@ -1944,13 +2024,17 @@ def get_conf(u: Annotated[User, Depends(get_current_admin_user)], db: Session = 
     d = {i.id: i.valor for i in items}
     if d.get("smtp_port") == "":
         d["smtp_port"] = None
+    if d.get("smtp_pass"):
+        d["smtp_pass"] = "********"
     return ConfiguracionGet(**d)
 
 @app.put("/api/configuracion", response_model=ConfiguracionGet)
 def upd_conf(c: ConfiguracionUpdate, u: Annotated[User, Depends(get_current_admin_user)], db: Session = Depends(get_db)):
     d = c.model_dump()
     for k, v in d.items():
-        val = str(v)
+        if k == "smtp_pass" and (v is None or str(v).strip() == "" or re.fullmatch(r"[*•]+", str(v).strip())):
+            continue
+        val = "" if v is None else str(v)
         item = db.query(Configuracion).filter(Configuracion.id==k).first()
         if item: item.valor = val
         else: db.add(Configuracion(id=k, valor=val))
@@ -1969,15 +2053,23 @@ def exportar_csv(tipo_log: str, u: Annotated[User, Depends(get_current_active_us
     elif tipo_log == "accesos": q = q.filter(Evento.tipo_evento.in_(["LOGIN_EXITOSO", "LOGIN_FALLIDO"]))
     else: raise HTTPException(400)
 
-    if desde: q = q.filter(Evento.ts >= desde)
-    if hasta: q = q.filter(Evento.ts < datetime.datetime.fromisoformat(hasta) + timedelta(days=1))
+    q = _apply_evento_date_filters(q, desde, hasta)
+    has_access = True
+    if tipo_log in ("alarmas", "conexiones"):
+        q, has_access = _filter_evento_by_user_areas(db, q, u)
     if sensor_id and sensor_id != "todos": q = q.filter(Evento.id_sensor == sensor_id)
     if username and username != "todos": q = q.filter(Evento.username == username)
     
-    resultados = q.order_by(Evento.ts.desc()).all()
+    resultados = q.order_by(Evento.ts.desc()).all() if has_access else []
     output = io.StringIO(); writer = csv.writer(output)
     writer.writerow(["Fecha", "Tipo", "Origen", "Detalle"])
-    for r in resultados: writer.writerow([r.ts.strftime("%Y-%m-%d %H:%M:%S"), r.tipo_evento, r.id_sensor or r.username or "Sistema", r.detalle])
+    for r in resultados:
+        writer.writerow([
+            r.ts.strftime("%Y-%m-%d %H:%M:%S"),
+            _csv_safe(r.tipo_evento),
+            _csv_safe(r.id_sensor or r.username or "Sistema"),
+            _csv_safe(r.detalle),
+        ])
     output.seek(0)
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=reporte_{tipo_log}.csv"})
 
@@ -2428,15 +2520,31 @@ async def ingest_flexible_telemetry(
     if credentials is not None:
         device = get_current_device(credentials, db)
         if isinstance(body.get("samples"), list) and body.get("samples"):
-            batch = TelemetryBatchRequest.model_validate(body)
+            try:
+                batch = TelemetryBatchRequest.model_validate(body)
+            except ValidationError as exc:
+                raise HTTPException(422, detail=json.loads(exc.json())) from exc
             return await ingest(data=batch, bg=bg, request=request, device=device, db=db)
         # Payload simple autenticado {temperature, sensor_id, ...}
         temp_val = body.get("temperature") if body.get("temperature") is not None else body.get("value")
-        if temp_val is None or not isinstance(temp_val, (int, float)) or not math.isfinite(temp_val):
+        if temp_val is None or isinstance(temp_val, bool) or not isinstance(temp_val, (int, float)) or not math.isfinite(temp_val):
             raise HTTPException(422, "Lectura inválida")
         now = datetime.datetime.now(datetime.timezone.utc)
-        raw_sid = str(body.get("sensor_id") or body.get("rom") or "temp_1")
-        sensor_id = raw_sid.upper() if re.fullmatch(r"[0-9a-fA-F]{16}", raw_sid) else f"{device.id}:{raw_sid}"
+        raw_sid_val = body.get("sensor_id") or body.get("rom") or "temp_1"
+        if not isinstance(raw_sid_val, str):
+            raise HTTPException(422, "ID de sensor inválido")
+        raw_sid = raw_sid_val.strip()
+        try:
+            sensor_id = resolve_sensor_db_id(device.id, raw_sid, "TEMPERATURE")
+        except ValueError as exc:
+            raise HTTPException(422, "ID de sensor inválido") from exc
+        raw_seq = body.get("sequence")
+        if raw_seq is None:
+            seq = int(now.timestamp() * 1000)
+        elif isinstance(raw_seq, bool) or not isinstance(raw_seq, int) or raw_seq < 0 or raw_seq > 9223372036854775807:
+            raise HTTPException(422, "Sequence inválido")
+        else:
+            seq = raw_seq
         sensor = db.query(Sensor).filter(Sensor.id == sensor_id).first()
         if sensor is None:
             sensor = Sensor(
@@ -2460,7 +2568,6 @@ async def ingest_flexible_telemetry(
             hist_status = "Alerta Baja"
         else:
             hist_status = "Normal"
-        seq = int(body.get("sequence") or int(now.timestamp() * 1000))
         acq = TelemetrySample(device_id=device.id, sequence=seq, measured_at=now, received_at=now)
         db.add(acq)
         db.flush()
@@ -2554,10 +2661,14 @@ async def request_password_recovery(
     # 2. Generar Token
     token = create_recovery_token(user.email)
     
-    # 3. Construir Link (Detecta automáticamente la URL del servidor)
-    base_url = str(request.base_url).rstrip("/")
-    if base_url.startswith("http://") and request.headers.get("x-forwarded-proto", "").lower() == "https":
-        base_url = "https://" + base_url[len("http://"):]
+    # 3. Construir Link (Prioriza PUBLIC_BASE_URL para evitar Host Header Injection)
+    configured_base_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured_base_url:
+        base_url = configured_base_url
+    else:
+        base_url = str(request.base_url).rstrip("/")
+        if base_url.startswith("http://") and request.headers.get("x-forwarded-proto", "").lower() == "https":
+            base_url = "https://" + base_url[len("http://"):]
     link = f"{base_url}/recover-password?token={token}"
     
     # 4. Enviar Email
@@ -2597,8 +2708,8 @@ def reset_password_with_token(r: RecoveryReset, db: Session = Depends(get_db)):
     
     # 3. Actualizar usuario
     user = db.query(Usuario).filter(Usuario.email == email).first()
-    if not user:
-        raise HTTPException(404, "Usuario no encontrado")
+    if not user or not user.activo or user.rol == "System":
+        raise HTTPException(400, "Usuario inválido o inactivo")
         
     user.hashed_password = get_password_hash(r.new_password)
     # Ya no necesita cambiarla obligatoriamente
@@ -2800,10 +2911,10 @@ def export_records_csv(
         for idx, rec in enumerate(ordered.yield_per(1000), start=1):
             writer.writerow([
                 _format_recorded_at(rec.recorded_at),
-                rec.node_id,
-                sensor_label,
+                _csv_safe(rec.node_id),
+                _csv_safe(sensor_label),
                 f"{rec.temperature:.2f}" if rec.temperature is not None else "",
-                rec.status,
+                _csv_safe(rec.status),
                 f"{rec.min_threshold:.2f}" if rec.min_threshold is not None else "",
                 f"{rec.max_threshold:.2f}" if rec.max_threshold is not None else "",
             ])

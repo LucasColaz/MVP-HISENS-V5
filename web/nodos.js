@@ -328,7 +328,10 @@ function crearTarjetaNodo(node) {
   const diagnostics = diagnosticText(node);
   if (diagnostics) card.appendChild(el("p", diagnostics, "node-diagnostics-line"));
 
-  const tableContainer = el("div", null, "sensor-table-container");
+  const tableContainer = el("div", null, "sensor-table-container table-responsive");
+  tableContainer.tabIndex = 0;
+  tableContainer.setAttribute("role", "region");
+  tableContainer.setAttribute("aria-label", "Sensores del nodo: tabla desplazable");
   const table = el("table", null, "styled-table");
   const head = el("thead");
   const headings = el("tr");
@@ -362,7 +365,9 @@ function crearTarjetaNodo(node) {
       button.type = "button";
       button.disabled = !isActive;
       button.addEventListener("click", () => abrirModalConfig(sensor));
-      cell.appendChild(button);
+      const actions = el("div", null, "table-actions");
+      actions.appendChild(button);
+      cell.appendChild(actions);
       row.appendChild(cell);
       body.appendChild(row);
     });

@@ -53,7 +53,7 @@ function renderizarDashboard({ configNodos, estadoMap }) {
   const nodosActivos = configNodos.filter(nodoActivo);
   const allCards = [];
 
-  if (contenedor) contenedor.innerHTML = "";
+  if (contenedor) contenedor.replaceChildren();
   Object.keys(tarjetas).forEach(key => delete tarjetas[key]);
   Object.keys(estadoNodos).forEach(key => delete estadoNodos[key]);
   activeAlarms = 0;
@@ -61,7 +61,7 @@ function renderizarDashboard({ configNodos, estadoMap }) {
 
   if (locationSelect) {
     const areas = new Set(nodosActivos.map(nodo => nodo.area).filter(Boolean));
-    locationSelect.innerHTML = "";
+    locationSelect.replaceChildren();
     if (areas.size === 0) locationSelect.add(new Option("Sin áreas", ""));
     else areas.forEach(area => locationSelect.add(new Option(area, area)));
     if (areas.has(selectedArea)) locationSelect.value = selectedArea;
@@ -70,7 +70,7 @@ function renderizarDashboard({ configNodos, estadoMap }) {
 
   nodosActivos.forEach(nodo => {
     const subUbicacion = [nodo.piso, nodo.direccion].filter(Boolean).join(" - ");
-    const detalleNodo = `${subUbicacion} <small style='opacity:0.7'>[${nodo.id}]</small>`;
+    const detalleNodo = { subUbicacion, nodeId: nodo.id };
     nodo.sensores.forEach(sensorConfig => {
       if (!sensorConfig.visible) return;
       const estadoSensor = {
@@ -238,9 +238,12 @@ function setSystemStatus(isOnline) {
   const el = document.getElementById("system-heartbeat");
   if (!el) return;
   el.style.color = isOnline ? "#28a745" : "#dc3545";
-  el.innerHTML = isOnline
-    ? '<span class="pulse-dot">●</span> Sistema Online'
-    : '<span></span> Desconectado';
+  const indicator = document.createElement("span");
+  if (isOnline) {
+    indicator.className = "pulse-dot";
+    indicator.textContent = "●";
+  }
+  el.replaceChildren(indicator, document.createTextNode(isOnline ? " Sistema Online" : " Desconectado"));
 }
 
 function pulseHeartbeat() {
@@ -273,7 +276,17 @@ function crearTarjeta(sensorConfig, estadoSensor, areaGlobal, detalleNodo) {
   subTitle.style.color = "#666";
   subTitle.style.padding = "0 20px 5px 20px";
   subTitle.style.borderBottom = "1px solid #eee";
-  subTitle.innerHTML = detalleNodo;
+  if (detalleNodo && typeof detalleNodo === "object") {
+    if (detalleNodo.subUbicacion) {
+      subTitle.appendChild(document.createTextNode(`${detalleNodo.subUbicacion} `));
+    }
+    const idSmall = document.createElement("small");
+    idSmall.style.opacity = "0.7";
+    idSmall.textContent = `[${detalleNodo.nodeId}]`;
+    subTitle.appendChild(idSmall);
+  } else {
+    subTitle.textContent = detalleNodo || "";
+  }
 
   const valorEl = document.createElement("div");
   valorEl.className = "valor";
@@ -286,7 +299,7 @@ function crearTarjeta(sensorConfig, estadoSensor, areaGlobal, detalleNodo) {
   if (['Admin', 'Supervisor'].includes(userRole)) {
     const configBtn = document.createElement("button");
     configBtn.className = "card-config-btn";
-    configBtn.innerHTML = "⚙️";
+    configBtn.textContent = "⚙️";
     configBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       abrirModalConfiguracion(sensorConfig);
@@ -318,6 +331,26 @@ function crearTarjeta(sensorConfig, estadoSensor, areaGlobal, detalleNodo) {
   return card;
 }
 
+function renderCardInfo(infoEl, estado, suffixText, limitsText = null) {
+  const bateria = Number(estado.bateria);
+  const tieneBateria = estado.bateria != null && estado.bateria !== "" && Number.isFinite(bateria);
+  const bateriaIcono = tieneBateria ? (bateria > 20 ? '🔋' : '🪫') : '';
+
+  const battSpan = document.createElement("span");
+  battSpan.className = "card-battery-info";
+  battSpan.textContent = `${estado.bateria ?? "--"}% ${bateriaIcono}`;
+
+  const nodes = [battSpan, document.createTextNode(" | ")];
+  if (limitsText) {
+    const small = document.createElement("small");
+    small.textContent = limitsText;
+    nodes.push(small);
+  } else {
+    nodes.push(document.createTextNode(suffixText));
+  }
+  infoEl.replaceChildren(...nodes);
+}
+
 // --- ACTUALIZAR UI (Con Lógica de Alarma Sonora) ---
 function actualizarTarjeta(id, estado) {
   if (!tarjetas[id]) return;
@@ -325,10 +358,6 @@ function actualizarTarjeta(id, estado) {
   card.classList.remove("estado-ok", "estado-alarma", "estado-aviso");
 
   const unidad = estado.unidad || "";
-  const bateria = Number(estado.bateria);
-  const tieneBateria = estado.bateria != null && estado.bateria !== "" && Number.isFinite(bateria);
-  const bateriaIcono = tieneBateria ? (bateria > 20 ? '🔋' : '🪫') : '';
-  const bateriaHTML = `<span class="card-battery-info">${estado.bateria ?? "--"}% ${bateriaIcono}</span>`;
 
   if (estado.status && estado.status !== "OK") {
     const mensajes = {
@@ -338,7 +367,7 @@ function actualizarTarjeta(id, estado) {
     };
     card.classList.add("estado-aviso");
     valorEl.textContent = mensajes[estado.status] || "Error de sensor";
-    infoEl.innerHTML = `${bateriaHTML} | Lectura no válida`;
+    renderCardInfo(infoEl, estado, "Lectura no válida");
     updateAlarmState(id, false);
     return;
   }
@@ -346,7 +375,7 @@ function actualizarTarjeta(id, estado) {
   if (!estado.conectado) {
     card.classList.add("estado-aviso");
     valorEl.textContent = "Desconectado";
-    infoEl.innerHTML = `${bateriaHTML} | Sin Conexión`;
+    renderCardInfo(infoEl, estado, "Sin Conexión");
     updateAlarmState(id, false);
     return;
   }
@@ -355,7 +384,7 @@ function actualizarTarjeta(id, estado) {
   if (estado.valor == null || estado.valor === "" || !Number.isFinite(valor)) {
     card.classList.add("estado-aviso");
     valorEl.textContent = "---";
-    infoEl.innerHTML = `${bateriaHTML} | Esperando...`;
+    renderCardInfo(infoEl, estado, "Esperando...");
     updateAlarmState(id, false);
     return;
   }
@@ -367,10 +396,10 @@ function actualizarTarjeta(id, estado) {
 
   if (!unidad) {
     valorEl.textContent = valor > 0.5 ? "ABIERTA / ON" : "CERRADA / OFF";
-    infoEl.innerHTML = `${bateriaHTML} | Digital`;
+    renderCardInfo(infoEl, estado, "Digital");
   } else {
     valorEl.textContent = `${valor.toFixed(1)} ${unidad}`;
-    infoEl.innerHTML = `${bateriaHTML} | <small>H:${estado.limAlto} / L:${estado.limBajo}</small>`;
+    renderCardInfo(infoEl, estado, "", `H:${estado.limAlto} / L:${estado.limBajo}`);
   }
   card.classList.add(hayAlarma ? "estado-alarma" : "estado-ok");
   updateAlarmState(id, hayAlarma);

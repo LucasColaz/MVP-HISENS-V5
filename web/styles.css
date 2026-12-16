@@ -139,9 +139,8 @@ body {
 .content-box {
   background: white; margin: 20px; padding: 25px;
   border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-  overflow-x: auto; 
+  min-width: 0;
 }
-.styled-table { min-width: 600px; }
 .log-filter-bar { background: #f9f9f9; padding: 20px; border-radius: 8px; border: 1px solid #eee; display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-end; margin-bottom: 25px; max-width: 100%; }
 .log-filter-bar .toolbar-group { display: flex; flex-direction: column; gap: 5px; flex: 1 1 200px; }
 .log-filter-bar .toolbar-group label { font-weight: 600; font-size: 0.9rem; color: #333; }
@@ -302,47 +301,27 @@ button:focus-visible, .btn:focus-visible { outline: 2px solid #0284c7; outline-o
    ESTILOS GENERALES FALTANTES
    ========================================= */
 
-/* --- TABLAS ESTILIZADAS (Usuarios, Registros, Alarmas) --- */
-.styled-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin: 20px 0;
-    font-size: 0.95rem;
-    font-family: sans-serif;
-    min-width: 400px;
-    background-color: white;
-    box-shadow: 0 0 10px rgba(0, 0, 0, 0.05);
-    border-radius: 8px 8px 0 0;
-    overflow: hidden;
+/* Tablas: el desplazamiento pertenece al contenedor, no a la página. */
+.table-responsive {
+  width: 100%; max-width: 100%; min-width: 0; overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid #e2e8f0; border-radius: 8px;
 }
-
-.styled-table thead tr {
-    background-color: #007bff; /* Azul corporativo */
-    color: #ffffff;
-    text-align: left;
-    font-weight: bold;
+.table-responsive:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
+.table-responsive > table {
+  width: 100%; min-width: 600px; border-collapse: collapse; margin: 0;
+  background: #fff; font-size: 14px; box-shadow: none; border: 0; border-radius: 0;
 }
-
-.styled-table th, .styled-table td {
-    padding: 12px 15px;
+.table-responsive thead, .table-responsive thead tr, .table-responsive thead th {
+  background: #f8fafc; color: #475569; font-size: 12px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.04em; text-align: left;
 }
-
-.styled-table tbody tr {
-    border-bottom: 1px solid #dddddd;
-}
-
-.styled-table tbody tr:nth-of-type(even) {
-    background-color: #f8f9fa; /* Gris muy suave para filas pares */
-}
-
-.styled-table tbody tr:last-of-type {
-    border-bottom: 2px solid #007bff;
-}
-
-.styled-table tbody tr:hover {
-    background-color: #f1f1f1;
-    cursor: default;
-}
+.table-responsive th, .table-responsive td { padding: 12px 15px; border-bottom: 1px solid #f1f5f9; }
+.table-responsive thead th { border-bottom-color: #e2e8f0; }
+.table-responsive tbody tr:last-child td { border-bottom: 0; }
+.table-responsive tbody tr:hover { background: #f8fafc; }
+.table-actions { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.table-actions .btn { flex: 0 0 auto; }
 
 /* --- BADGES / ETIQUETAS DE ESTADO --- */
 .status-badge {
@@ -559,33 +538,6 @@ button:focus-visible, .btn:focus-visible { outline: 2px solid #0284c7; outline-o
   line-height: 1;
 }
 .modal-close-btn:hover { color: #333; }
-
-/* --- 4. TABLAS (Ya corregidas, pero asegurando) --- */
-.styled-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0; /* Sin margen externo para encajar en contenedores */
-  font-size: 0.95rem;
-  background-color: white;
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: 0 2px 5px rgba(0,0,0,0.08); /* Misma sombra */
-  border: 1px solid #e1e4e8;
-}
-
-.styled-table thead tr {
-  background-color: #007bff;
-  color: #ffffff;
-}
-
-.styled-table th, .styled-table td {
-  padding: 12px 15px;
-  border-bottom: 1px solid #eee;
-}
-
-.styled-table tbody tr:last-child td {
-  border-bottom: none;
-}
 
 /* =========================================
    MODAL GRANDE (GRÁFICOS)
