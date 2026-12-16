@@ -69,22 +69,17 @@ function applyRolePermissions() {
   document.querySelectorAll('.user-role-display').forEach(el => el.textContent = rol);
 
   const navLinks = document.querySelectorAll('.nav-main a');
+  const allowedRoles = {
+    Admin: ['Admin'],
+    Supervisor: ['Admin', 'Supervisor'],
+    Tecnico: ['Admin', 'Supervisor', 'Tecnico'],
+  };
   navLinks.forEach(link => {
-    link.hidden = false;
     const rolRequerido = link.getAttribute('data-role');
-    
-    link.style.display = '';
-    if (rolRequerido) { 
-      if (rolRequerido === 'Admin' && rol !== 'Admin') {
-         link.style.display = 'none';
-      }
-      else if (rolRequerido === 'Supervisor' && !['Admin', 'Supervisor'].includes(rol)) {
-         link.style.display = 'none';
-      }
-      else if (rolRequerido === 'Tecnico' && !['Admin', 'Supervisor', 'Tecnico'].includes(rol)) {
-         link.style.display = 'none';
-      }
-    }
+    // Una sola fuente de visibilidad: hidden, también presente en el HTML inicial.
+    // Limpiar display heredado de versiones anteriores antes de aplicar permisos.
+    link.style.removeProperty('display');
+    link.hidden = Boolean(rolRequerido) && !allowedRoles[rolRequerido]?.includes(rol);
   });
 }
 
