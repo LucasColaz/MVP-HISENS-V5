@@ -70,6 +70,7 @@ function applyRolePermissions() {
 
   const navLinks = document.querySelectorAll('.nav-main a');
   navLinks.forEach(link => {
+    link.hidden = false;
     const rolRequerido = link.getAttribute('data-role');
     
     link.style.display = '';
@@ -90,7 +91,7 @@ function applyRolePermissions() {
 function setupGlobalLogout() {
   const logoutLinks = document.querySelectorAll('.header-user a');
   logoutLinks.forEach(link => {
-    if (link.textContent.includes("Cerrar Sesión")) {
+    if (link.dataset.action === 'logout' || link.textContent.includes("Cerrar Sesión")) {
       link.onclick = (e) => {
         e.preventDefault();
         window.globalLogout();
@@ -106,7 +107,7 @@ function globalCheckAuth() {
 function setupProfileLink() {
   const profileLinks = document.querySelectorAll('.header-user a');
   profileLinks.forEach(link => {
-    if (link.textContent.trim() === "Configurar Usuario") {
+    if (link.dataset.action === 'profile' || link.textContent.trim() === "Configurar Usuario") {
        link.href = "/perfil";
     }
   });
@@ -183,6 +184,9 @@ async function bootstrapAuth() {
       setupGlobalLogout();
       setupProfileLink();
       applyRolePermissions();
+      document.querySelectorAll('.topbar-username').forEach(el => {
+        el.textContent = user.nombre_completo || user.username || 'Mi cuenta';
+      });
       await initSessionTimeout();
       return window.getGlobalToken() === token && validatedRole !== null;
     } catch (error) {
@@ -198,4 +202,75 @@ async function bootstrapAuth() {
   }
 }
 
-document.addEventListener("DOMContentLoaded", bootstrapAuth);
+function setupTopbar() {
+  const toggle = document.getElementById('nav-toggle');
+  const nav = document.getElementById('primary-navigation');
+  const userMenu = document.querySelector('.header-user');
+  if (!toggle || !nav || !userMenu) return;
+  const closeNavigation = () => {
+    nav.classList.remove('is-open');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-label', 'Abrir navegación');
+  };
+  toggle.addEventListener('click', () => {
+    const open = toggle.getAttribute('aria-expanded') !== 'true';
+    nav.classList.toggle('is-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', open ? 'Cerrar navegación' : 'Abrir navegación');
+    userMenu.open = false;
+  });
+  userMenu.addEventListener('toggle', () => { if (userMenu.open) closeNavigation(); });
+  document.addEventListener('click', event => {
+    if (!userMenu.contains(event.target)) userMenu.open = false;
+    if (!nav.contains(event.target) && !toggle.contains(event.target)) closeNavigation();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (userMenu.open) {
+      userMenu.open = false;
+      userMenu.querySelector('summary').focus();
+    }
+    if (toggle.getAttribute('aria-expanded') === 'true') {
+      closeNavigation();
+      toggle.focus();
+    }
+  });
+  window.matchMedia('(min-width: 768px)').addEventListener('change', closeNavigation);
+}
+
+// Estado real del servidor; no confundir conexión HTTP con sensores conectados.
+async function refreshTopbarStatus() {
+  if (!validatedRole || !window.getGlobalToken()) return;
+  const dot = document.getElementById('nav-connection');
+  const badge = document.getElementById('nav-alarm-count');
+  if (!dot || !badge) return;
+  try {
+    const response = await window.fetchWithToken('/api/sensores/estado-actual', {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const states = await response.json();
+    if (!Array.isArray(states)) throw new Error('Estado inválido');
+    dot.dataset.state = 'online';
+    dot.title = 'Conectado al servidor · actualización cada 15 s';
+    const count = states.filter(sensor => ['ALTA', 'BAJA'].includes(sensor.alarm_state)).length;
+    badge.textContent = String(count);
+    badge.hidden = count === 0;
+    badge.setAttribute('aria-label', `${count} alarmas activas`);
+  } catch {
+    dot.dataset.state = 'offline';
+    dot.title = 'Sin conexión al servidor · estado de alarmas no disponible';
+    badge.hidden = true;
+  }
+  dot.setAttribute('aria-label', dot.title);
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  setupTopbar();
+  if (!await bootstrapAuth()) return;
+  const poll = async () => {
+    if (!document.hidden) await refreshTopbarStatus();
+    if (validatedRole && window.getGlobalToken()) setTimeout(poll, 15000);
+  };
+  poll();
+});

@@ -776,3 +776,55 @@ body.fullscreen-mode #contenedor {
     /* Centrar contenido si son pocas tarjetas */
     align-content: start; 
 }
+
+/* Navegación compartida: una sola barra de 56 px. */
+.header-main.topbar {
+  height: 56px; min-height: 56px; flex: 0 0 56px;
+  display: flex; flex-direction: row; flex-wrap: nowrap;
+  align-items: center; gap: 20px; padding: 0 24px;
+  background: #fff; color: #0f172a; border-bottom: 1px solid #e2e8f0;
+  position: relative; z-index: 100;
+}
+.topbar .header-title { gap: 8px; flex: 0 0 auto; font-size: 17px; }
+.topbar a { color: #475569; text-decoration: none; }
+.topbar a.topbar-brand { color: #0f172a; font-weight: 800; letter-spacing: -.5px; }
+.topbar .role-badge { font-size: 10px; font-weight: 600; background: #f1f5f9; color: #64748b; padding: 3px 6px; border-radius: 5px; }
+.topbar .role-badge:empty { display: none; }
+.connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; flex-shrink: 0; }
+.connection-dot[data-state="online"] { background: #10b981; box-shadow: 0 0 0 3px #d1fae5; }
+.connection-dot[data-state="offline"] { background: #ef4444; box-shadow: 0 0 0 3px #fee2e2; }
+.topbar .nav-main { flex: 1; min-width: 0; display: flex; justify-content: center; align-items: center; gap: 3px; padding: 0; background: transparent; overflow: visible; }
+.topbar .nav-main a { display: inline-flex; align-items: center; gap: 6px; padding: 9px 10px; font-size: 13px; font-weight: 500; border: 0; border-radius: 6px; }
+.topbar .nav-main a:hover, .topbar summary:hover, .topbar-icon-button:hover { background: #f1f5f9; color: #0f172a; }
+.topbar .nav-main a.active { background: #e0f2fe; color: #0369a1; box-shadow: inset 0 -2px #0284c7; }
+.topbar svg { width: 17px; height: 17px; flex-shrink: 0; }
+.topbar [hidden] { display: none !important; }
+.topbar .nav-alarm-count { font-size: 10px; line-height: 16px; min-width: 16px; padding: 0 4px; text-align: center; border-radius: 10px; background: #dc2626; color: white; }
+.topbar-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.topbar .header-user { position: relative; display: block; }
+.topbar summary { display: flex; align-items: center; gap: 7px; padding: 8px; cursor: pointer; border-radius: 6px; list-style: none; font-size: 13px; }
+.topbar summary::-webkit-details-marker { display: none; }
+.topbar-username { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .user-dropdown { position: absolute; top: calc(100% + 9px); right: 0; width: 220px; padding: 6px; background: white; border: 1px solid #e2e8f0; border-radius: 10px; box-shadow: 0 12px 30px #0f172a1a; }
+.topbar .user-dropdown a { display: block; padding: 10px 12px; font-size: 14px; border-radius: 5px; }
+.topbar .user-dropdown a:hover { background: #f1f5f9; }
+.topbar .user-dropdown a[data-action="logout"] { color: #b91c1c; border-top: 1px solid #e2e8f0; border-radius: 0 0 5px 5px; margin-top: 4px; }
+.topbar-panel-tools { border-top: 1px solid #e2e8f0; padding: 12px; display: grid; gap: 12px; font-size: 12px; }
+.topbar-panel-tools .pulse-dot { animation: none; width: 6px; height: 6px; font-size: 0; }
+.topbar-icon-button { display: none; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent; color: #475569; cursor: pointer; }
+.topbar :is(a, button, summary):focus-visible { outline: 2px solid #0284c7; outline-offset: 3px; }
+@media (min-width: 768px) and (max-width: 1100px) {
+  .header-main.topbar { gap: 10px; padding: 0 12px; }
+  .topbar .nav-main a { gap: 4px; padding: 9px 6px; font-size: 12px; }
+  .topbar-username { display: none; }
+  .topbar .nav-main svg { width: 15px; height: 15px; }
+}
+@media (max-width: 767px) {
+  .header-main.topbar { padding: 0 14px; gap: 10px; justify-content: space-between; }
+  .topbar-icon-button { display: inline-flex; }
+  .topbar-username { display: none; }
+  .topbar .nav-main { display: none; position: absolute; top: 55px; left: 0; right: 0; padding: 10px; background: white; border-bottom: 1px solid #e2e8f0; box-shadow: 0 10px 20px #0f172a0d; }
+  .topbar .nav-main.is-open { display: flex; flex-direction: column; align-items: stretch; }
+  .topbar .nav-main a { min-height: 44px; padding: 12px; font-size: 14px; }
+}
+body.fullscreen-mode .header-main.topbar { display: none; }
