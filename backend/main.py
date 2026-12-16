@@ -1731,52 +1731,63 @@ def retire_node(
     payload: Optional[NodeRetireRequest] = Body(default=None),
     reason: Optional[str] = Query(default=None, max_length=500),
 ):
-    nodo = db.query(Nodo).options(joinedload(Nodo.sensores)).filter(Nodo.id == node_id).with_for_update().first()
-    if not nodo:
-        raise HTTPException(404, "Nodo no encontrado")
-    if not nodo.is_active or nodo.estado in ("RETIRED", "DISABLED"):
-        raise HTTPException(409, "El nodo ya fue dado de baja")
+    try:
+        # PostgreSQL no permite FOR UPDATE sobre el lado nullable de un LEFT JOIN.
+        # Bloquear el nodo por su código string, sin joinedload de la colección.
+        nodo = db.query(Nodo).filter(Nodo.id == node_id).with_for_update(of=Nodo).first()
+        if not nodo:
+            raise HTTPException(404, "Nodo no encontrado")
+        if not nodo.is_active or nodo.estado in ("RETIRED", "DISABLED"):
+            raise HTTPException(409, "El nodo ya fue dado de baja")
 
-    effective_reason = ((payload.reason if payload else None) or reason or "").strip() or None
-    old_mac = nodo.mac_address or nodo.hardware_id
-    now = datetime.datetime.now(datetime.timezone.utc)
+        effective_reason = ((payload.reason if payload else None) or reason or "").strip() or None
+        old_mac = nodo.mac_address or nodo.hardware_id
+        now = datetime.datetime.now(datetime.timezone.utc)
 
-    nodo.is_active = False
-    nodo.estado = "RETIRED"
-    nodo.retired_at = now
-    nodo.api_key_hash = None
-    nodo.mac_address = None
-    nodo.hardware_id = None
+        nodo.is_active = False
+        nodo.estado = "RETIRED"
+        nodo.retired_at = now
+        nodo.api_key_hash = None
+        nodo.mac_address = None
+        nodo.hardware_id = None
 
-    for sensor in nodo.sensores:
-        sensor.alarm_state = "NORMAL"
-        sensor.alarm_pending_since = None
+        for sensor in db.query(Sensor).filter(Sensor.id_nodo == node_id).with_for_update().all():
+            sensor.alarm_state = "NORMAL"
+            sensor.alarm_pending_since = None
 
-    detail = f"Baja lógica del nodo (hardware revocado: {old_mac or 'N/A'})"
-    if effective_reason:
-        detail += f" - Motivo: {effective_reason}"
+        detail = f"Baja lógica del nodo (hardware revocado: {old_mac or 'N/A'})"
+        if effective_reason:
+            detail += f" - Motivo: {effective_reason}"
 
-    _record_node_event(
-        db,
-        node_id=nodo.id,
-        username=u.username,
-        event_type="retired",
-        detail=detail,
-        reason=effective_reason,
-        old_mac_address=old_mac,
-    )
-    db.add(Evento(
-        tipo_evento="BAJA_NODO",
-        username=u.username,
-        detalle=f"Nodo {nodo.id} dado de baja lógica (historial conservado)",
-    ))
-    db.commit()
-    return {
-        "status": "retired",
-        "node_id": nodo.id,
-        "is_active": False,
-        "retired_at": now.isoformat(),
-    }
+        _record_node_event(
+            db,
+            node_id=nodo.id,
+            username=u.username,
+            event_type="retired",
+            detail=detail,
+            reason=effective_reason,
+            old_mac_address=old_mac,
+        )
+        db.add(Evento(
+            tipo_evento="BAJA_NODO",
+            username=u.username,
+            detalle=f"Nodo {nodo.id} dado de baja lógica (historial conservado)",
+        ))
+        result = {
+            "status": "retired",
+            "node_id": node_id,
+            "is_active": False,
+            "retired_at": now.isoformat(),
+        }
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Error dando de baja el nodo %s", node_id)
+        raise HTTPException(500, "No se pudo dar de baja el nodo") from exc
+    return result
 
 
 @app.get("/api/nodes/{node_id}/events", response_model=List[NodeEventOut])
