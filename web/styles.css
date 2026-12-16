@@ -10,48 +10,6 @@ body {
 
 * { box-sizing: border-box; }
 
-/* --- Encabezado y Navegación --- */
-.header-main {
-  background: #0056b3; color: white; padding: 10px 20px;
-  display: flex; justify-content: space-between; align-items: center;
-  border-bottom: 4px solid #004085;
-  flex-wrap: wrap; gap: 10px;
-}
-
-.header-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.header-main .header-title { font-size: 1.25rem; font-weight: 600; white-space: nowrap; }
-.header-separator { font-size: 1.25rem; color: #4da8ff; font-weight: 100; }
-
-.header-select {
-  background-color: #004085; color: white; border: 1px solid #4da8ff;
-  border-radius: 6px; padding: 8px 12px; font-size: 0.95rem; font-weight: 500; cursor: pointer;
-  max-width: 200px;
-}
-.header-select:hover { background-color: #0056b3; }
-.header-select option { background: white; color: black; }
-
-.header-user { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; }
-.header-main a { color: #cce5ff; text-decoration: none; white-space: nowrap; }
-
-.header-btn {
-  background: none; border: 1px solid #cce5ff; color: #cce5ff; padding: 5px 10px;
-  border-radius: 6px; cursor: pointer; font-weight: 500; white-space: nowrap;
-}
-.header-btn:hover { background: #004085; }
-
-/* Navegación */
-.nav-main {
-  background: #007bff; padding: 0 20px; display: flex; gap: 5px;
-  overflow-x: auto; white-space: nowrap;
-}
-.nav-main a {
-  color: white; text-decoration: none; font-weight: 500;
-  padding: 12px 15px; border-bottom: 3px solid transparent; display: inline-block;
-}
-.nav-main a.active, .nav-main a:hover {
-  background: #0056b3; border-bottom-color: white;
-}
-
 /* =========================================
    3. DASHBOARD (GRID INTELIGENTE + CARDS)
    ========================================= */
@@ -202,8 +160,6 @@ body {
 }
 
 @media (max-width: 768px) {
-  .header-main { flex-direction: column; height: auto; }
-  .nav-main { flex-wrap: wrap; justify-content: center; }
   .form-grid-2 { grid-template-columns: 1fr; }
   .contenedor-status { grid-template-columns: 1fr; padding: 10px; }
 }
@@ -351,39 +307,6 @@ body {
     grid-template-columns: 1fr;
   }
 }
-/* =========================================
-   CORRECCIÓN NAV / HEADER (IGUALAR ALTURA)
-   ========================================= */
-
-.header-main {
-  /* Forzamos una altura mínima para que coincida con el Index */
-  min-height: 70px; 
-  align-content: center;
-}
-
-/* Unificar el título independientemente de si es div o span */
-.header-title {
-  display: inline-flex;
-  align-items: center;
-  height: 100%;
-  font-size: 1.25rem; 
-  font-weight: 600;
-  vertical-align: middle;
-}
-
-/* Ajuste para los controles del Index para que no estiren la barra */
-.header-select, .header-btn {
-  margin: 0 5px;
-  height: 38px; /* Altura fija para inputs */
-  vertical-align: middle;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  height: 100%;
-}
-
 /* =========================================
    ESTILOS GENERALES FALTANTES
    ========================================= */
@@ -781,11 +704,12 @@ body.fullscreen-mode #contenedor {
 .header-main.topbar {
   height: 56px; min-height: 56px; flex: 0 0 56px;
   display: flex; flex-direction: row; flex-wrap: nowrap;
-  align-items: center; gap: 20px; padding: 0 24px;
+  align-items: center; justify-content: space-between; gap: 16px; padding: 0 20px;
+  width: 100%; box-sizing: border-box; overflow: visible;
   background: #fff; color: #0f172a; border-bottom: 1px solid #e2e8f0;
   position: relative; z-index: 100;
 }
-.topbar .header-title { gap: 8px; flex: 0 0 auto; font-size: 17px; }
+.topbar .header-title { display: flex; align-items: center; gap: 8px; white-space: nowrap; flex: 0 0 auto; font-size: 17px; }
 .topbar a { color: #475569; text-decoration: none; }
 .topbar a.topbar-brand { color: #0f172a; font-weight: 800; letter-spacing: -.5px; }
 .topbar .role-badge { font-size: 10px; font-weight: 600; background: #f1f5f9; color: #64748b; padding: 3px 6px; border-radius: 5px; }
@@ -793,16 +717,16 @@ body.fullscreen-mode #contenedor {
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; flex-shrink: 0; }
 .connection-dot[data-state="online"] { background: #10b981; box-shadow: 0 0 0 3px #d1fae5; }
 .connection-dot[data-state="offline"] { background: #ef4444; box-shadow: 0 0 0 3px #fee2e2; }
-.topbar .nav-main { flex: 1; min-width: 0; display: flex; justify-content: center; align-items: center; gap: 3px; padding: 0; background: transparent; overflow: visible; }
-.topbar .nav-main a { display: inline-flex; align-items: center; gap: 6px; padding: 9px 10px; font-size: 13px; font-weight: 500; border: 0; border-radius: 6px; }
+.topbar .nav-main { flex: 1; min-width: 0; display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0; background: transparent; overflow: visible; flex-wrap: nowrap; }
+.topbar .nav-main a { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: 0 0 auto; padding: 6px 12px; font-size: 14px; color: #334155; font-weight: 500; border: 0; border-radius: 6px; }
 .topbar .nav-main a:hover, .topbar summary:hover, .topbar-icon-button:hover { background: #f1f5f9; color: #0f172a; }
 .topbar .nav-main a.active { background: #e0f2fe; color: #0369a1; box-shadow: inset 0 -2px #0284c7; }
-.topbar svg { width: 17px; height: 17px; flex-shrink: 0; }
+.topbar svg { display: block; width: 18px; height: 18px; min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px; flex-shrink: 0; }
 .topbar [hidden] { display: none !important; }
 .topbar .nav-alarm-count { font-size: 10px; line-height: 16px; min-width: 16px; padding: 0 4px; text-align: center; border-radius: 10px; background: #dc2626; color: white; }
 .topbar-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .topbar .header-user { position: relative; display: block; }
-.topbar summary { display: flex; align-items: center; gap: 7px; padding: 8px; cursor: pointer; border-radius: 6px; list-style: none; font-size: 13px; }
+.topbar summary { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; padding: 8px; cursor: pointer; border-radius: 6px; list-style: none; font-size: 13px; }
 .topbar summary::-webkit-details-marker { display: none; }
 .topbar-username { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .user-dropdown { position: absolute; top: calc(100% + 9px); right: 0; width: 220px; padding: 6px; background: white; border: 1px solid #e2e8f0; border-radius: 10px; box-shadow: 0 12px 30px #0f172a1a; }
@@ -815,9 +739,9 @@ body.fullscreen-mode #contenedor {
 .topbar :is(a, button, summary):focus-visible { outline: 2px solid #0284c7; outline-offset: 3px; }
 @media (min-width: 768px) and (max-width: 1100px) {
   .header-main.topbar { gap: 10px; padding: 0 12px; }
-  .topbar .nav-main a { gap: 4px; padding: 9px 6px; font-size: 12px; }
+  .topbar .nav-main { gap: 2px; }
+  .topbar .nav-main a { gap: 4px; padding: 6px 4px; font-size: 12px; }
   .topbar-username { display: none; }
-  .topbar .nav-main svg { width: 15px; height: 15px; }
 }
 @media (max-width: 767px) {
   .header-main.topbar { padding: 0 14px; gap: 10px; justify-content: space-between; }
