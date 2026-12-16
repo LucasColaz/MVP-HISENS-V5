@@ -340,7 +340,7 @@ document.addEventListener("DOMContentLoaded", () => {
       [["Editar", "edit-user-btn"], ...(user.username === currentUsername ? [] : [["Borrar", "action-delete"]])].forEach(([label, className]) => {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = `action-link ${className}`;
+        button.className = `btn btn-sm ${className === "edit-user-btn" ? "btn-secondary" : "btn-danger"} ${className}`;
         button.dataset.username = user.username;
         button.textContent = label;
         actions.appendChild(button);

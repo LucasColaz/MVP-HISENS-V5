@@ -147,8 +147,8 @@ body {
 .log-filter-bar .toolbar-group label { font-weight: 600; font-size: 0.9rem; color: #333; }
 .log-filter-bar .styled-input, .log-filter-bar .styled-select { width: 100%; padding: 8px; border-radius: 4px; min-width: 150px; }
 .log-filter-bar .filter-button-group { flex: 0 0 auto; margin-left: auto; }
-.modal-backdrop { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.5); z-index: 1000; }
-.modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; width: 90%; max-width: 500px; border-radius: 12px; z-index: 1001; max-height: 90vh; overflow-y: auto; }
+.modal-backdrop { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.5); z-index: 1100; }
+.modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; width: 90%; max-width: 500px; border-radius: 12px; z-index: 1101; max-height: 90vh; overflow-y: auto; }
 .modal.large { max-width: 800px; }
 
 /* --- Resto de estilos (omitidos por brevedad pero deben estar en el archivo) --- */
@@ -268,34 +268,25 @@ body {
   cursor: pointer;
 }
 
-/* Botones */
-.btn {
-  display: inline-block;
-  font-weight: 600;
-  text-align: center;
-  white-space: nowrap;
-  vertical-align: middle;
-  user-select: none;
-  border: 1px solid transparent;
-  padding: 10px 20px;
-  font-size: 1rem;
-  line-height: 1.5;
-  border-radius: 5px;
-  transition: color 0.15s ease-in-out, background-color 0.15s ease-in-out;
-  cursor: pointer;
+/* Botones compartidos; los controles especializados conservan sus reglas. */
+:where(button), .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 14px; font-family: inherit; font-size: 14px; font-weight: 500;
+  line-height: 1.5; border-radius: 6px; border: 1px solid transparent;
+  cursor: pointer; width: auto; white-space: nowrap; text-decoration: none;
+  transition: background-color 0.15s, border-color 0.15s;
 }
-
-.btn-primary {
-  color: #fff;
-  background-color: #007bff;
-  border-color: #007bff;
-  width: 100%; /* Botones anchos en móviles */
-}
-
-.btn-primary:hover {
-  background-color: #0056b3;
-  border-color: #004085;
-}
+.btn-primary { background: #0284c7; color: #fff; border-color: #0284c7; }
+.btn-primary:hover { background: #0369a1; border-color: #0369a1; }
+.btn-secondary { background: #f8fafc; border-color: #cbd5e1; color: #1e293b; }
+.btn-secondary:hover { background: #e2e8f0; border-color: #94a3b8; }
+.btn-danger { background: #fef2f2; border-color: #fecaca; color: #dc2626; }
+.btn-danger:hover { background: #fee2e2; border-color: #fca5a5; }
+.btn-sm { padding: 4px 10px; font-size: 13px; }
+button:disabled, .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+button:focus-visible, .btn:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
+.page-header-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.page-header-actions .btn { flex: 0 0 auto; }
 
 .button-group {
   margin-top: 20px;
@@ -372,32 +363,20 @@ body {
 
 
 /* --- PESTAÑAS (TABS) --- */
-.tab-nav {
-    display: flex;
-    border-bottom: 2px solid #dee2e6;
-    margin-bottom: 20px;
-    gap: 10px;
+.tab-nav, .tabs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  border-bottom: 2px solid #e2e8f0; margin-bottom: 20px;
 }
-
-.tab-link {
-    padding: 10px 20px;
-    border: none;
-    background: none;
-    cursor: pointer;
-    font-size: 1rem;
-    font-weight: 500;
-    color: #6c757d;
-    border-bottom: 3px solid transparent;
-    transition: all 0.3s;
+.tab-link, .tab-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: auto; padding: 10px 16px; background: transparent;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  margin-bottom: -2px; color: #64748b; font-size: 14px; font-weight: 500;
+  cursor: pointer; transition: background-color .15s, border-color .15s, color .15s;
 }
-
-.tab-link:hover { color: #007bff; }
-
-.tab-link.active {
-    color: #007bff;
-    border-bottom-color: #007bff;
-    font-weight: bold;
-}
+.tab-link:hover, .tab-btn:hover { background: #f8fafc; color: #0284c7; }
+.tab-link.active, .tab-btn.active { color: #0284c7; border-bottom-color: #0284c7; font-weight: 700; }
+.tab-link svg, .tab-btn svg { width: 18px; height: 18px; min-width: 18px; max-width: 18px; flex-shrink: 0; }
 
 .tab-pane { display: none; animation: fadeIn 0.3s; }
 .tab-pane.active { display: block; }
@@ -477,8 +456,6 @@ body {
     font-weight: 600;
     font-size: 0.9rem;
 }
-.edit-user-btn { color: #007bff; }
-.action-delete { color: #dc3545; }
 /* =======================================================
    ESTILOS UNIFICADOS (MODALES, TABLAS Y FILTROS)
    ======================================================= */
@@ -533,7 +510,7 @@ body {
   width: 90%;
   max-width: 500px;
   border-radius: 12px;
-  z-index: 1001;
+  z-index: 1101;
   box-shadow: 0 10px 25px rgba(0,0,0,0.2); /* Sombra profunda para destacar */
   display: flex;
   flex-direction: column;
@@ -706,8 +683,8 @@ body.fullscreen-mode #contenedor {
   display: flex; flex-direction: row; flex-wrap: nowrap;
   align-items: center; justify-content: space-between; gap: 16px; padding: 0 20px;
   width: 100%; box-sizing: border-box; overflow: visible;
-  background: #fff; color: #0f172a; border-bottom: 1px solid #e2e8f0;
-  position: relative; z-index: 100;
+  background: #ffffff; color: #0f172a; border-bottom: 1px solid #e2e8f0;
+  position: sticky; top: 0; z-index: 1000;
 }
 .topbar .header-title { display: flex; align-items: center; gap: 8px; white-space: nowrap; flex: 0 0 auto; font-size: 17px; }
 .topbar a { color: #475569; text-decoration: none; }
